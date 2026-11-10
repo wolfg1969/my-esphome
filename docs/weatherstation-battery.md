@@ -1,241 +1,391 @@
-# 天气站锂电改造设计（18650 / 14500 + 整合载板）
+# 三台锂电池天气站设计（共用载板）
 
 > 状态：**设计文档，未实施**。  
-> 当前仓库里的 `weatherstation_livingroom.yaml` 保持原样（NodeMCU + BME280 + MQTT/Domoticz）。  
-> 本文中的固件 YAML、模块清单和 PCB 方案是待实施方案，尚未写入工程、尚未编译、尚未打板。
+> 2026-11-07 按“三台机队 + 一块共用载板 + 主卧集成 PMS5003”重写；旧的单机方案在 git 历史里。  
+> 现有 `weatherstation_*.yaml`（NodeMCU + MQTT/Domoticz）保持原样，等新板验证完成后再退役。  
+> 本文中的固件 YAML、模块清单和 PCB 方案尚未写入工程、尚未编译、尚未打板。
 
 ---
 
-## 1. 背景与目标
+## 1. 机队与目标
 
-`weatherstation_livingroom` 现在是 NodeMCU（ESP8266）USB 供电 + BME280，每 60 s 通过 MQTT 向 Domoticz（idx 95）发布温湿压。改造目标：
+| 位置 | 设备名（新） | 传感器 | 电池 | 气候间隔 | PMS 间隔 | 载板装配 |
+|---|---|---|---|---|---|---|
+| 客厅 | `weatherstation-livingroom-battery` | BME280（0x76） | 1×18650 | 5 min | — | H1 |
+| 主卧 | `weatherstation-zhuwo-battery` | AHT20（0x38）+ BMP280（0x76）+ PMS5003 | 2×18650 并联 | 10 min | 60 min，23:00–07:00 停 | U4/U5 + P3 + J4/F2 |
+| 书房 | `weatherstation-gongzuojian-battery` | AHT20 + BMP280 | 1×14500 | 15 min | — | U4/U5 |
 
-- 单节 **18650 或 14500** 锂离子电池供电，支持 USB-C 充电；
-- **边充边用**，USB 插入时保持在线（方便 HA、OTA）；
-- 电池模式 **5 分钟上报一次**，其余时间深度睡眠；
-- **不再使用 Domoticz**，改为 ESPHome 原生 API，由 Home Assistant 直接接收；
-- 传感器改用 **AHT20+BMP280 二合一 4 脚 I2C 模块**（温湿度 0x38、气压 0x76，VDD 2.0–5 V，附 20.5 cm 4P 线），比单只 BME280 便宜；
-- 电池为**裸电芯，没有保护板**，必须外加硬件保护；
-- **全部采用现成模块**，设计一块整合载板 PCB，模块直接焊接，电池通过外接引线连接。
+决策（2026-11-07）：
+
+- 数据后端统一走 **HA 原生 API**，不再用 MQTT/Domoticz；
+- 主卧/书房买 **AHT20 单模块**，现有两只 BMP280 继续用；客厅继续用 BME280；
+- 主卧 PMS 每 **60 min** 采样，夜间 23:00–07:00 停；气候每 **10 min**；书房 14500 每 **15 min**（容量未知，先保守）；
+- 充电电流分档：主卧/客厅 **1 A**，书房 **300 mA**（14500 ≥800 mAh 可改 500 mA）；
+- 三台共用 **一块全功能载板**，客厅/书房空贴 PMS 段；
+- 三台共用 **一种外壳**，按主卧的 2×18650 + PMS 尺寸设计，气候站用内部隔件/占位板。
+
+改造目标：
+
+- 单节 18650 / 14500 或 2×18650 并联，USB-C 充电；
+- **边充边用**，USB 插入时保持在线，方便 HA 和 OTA；
+- 电池模式深度睡眠，按上表间隔唤醒采样；
+- AHT20 替换 DHT11；DHT11 原来占用的 D3/GPIO0 释放；
+- 主卧 PMS5003 集成在同一节点，5 V 升压 + 硬开关，睡着时彻底断电；
+- 全部用现成模块 + 一块载板，模块经排针/端子接入，ESP-12F 裸模块直接贴焊；
+- 裸电芯必须外加保护：TP4056+DW01A 保护板 + 每节 PTC。
 
 关键约束：
 
-- ESP8266 持续开 WiFi 约 70–80 mA，3000 mAh 也只能撑 1–2 天，必须深度睡眠。
-- NodeMCU 的 USB 串口芯片 + AMS1117 静态电流大。改用**裸 ESP-12F 模块**（无板载 LDO/串口芯片）后这一项自动满足，3V3 一律由载板 HT7833 提供。
+- ESP8266 持续开 WiFi 约 70–80 mA，必须深度睡眠。按每次唤醒 6–10 s、平均 80 mA、深睡 35–50 µA 估算。
+- 载板用**裸 ESP-12F 模块**（无板载 LDO/串口芯片），3V3 由 HT7833 提供；深睡电流天然是芯片级的。
 - ESP8266 定时深睡必须把 **GPIO16 经 470 Ω 接到 RST**。
-- ESP8266 的 ADC 固定 0–1 V，ESPHome 的 `attenuation` 只支持 ESP32，ESP8266 配置里不能写。
-- AHT20 首次读取在 `component.update` 后约 80 ms（驱动繁忙时会重试），BMP280 16x 温压约 76 ms（113 ms 是 BME280 含湿度的三通道值）；唤醒后必须对两个传感器显式 `component.update`。
+- ESP8266 ADC 固定 0–1 V，ESPHome 的 `attenuation` 只支持 ESP32，ESP8266 配置里不能写。
+- AHT20 首读约 80 ms；BMP280 16x 温压约 76 ms；BME280 三通道约 113 ms。唤醒后必须显式 `component.update`。
+- PMS5003 是 5 V 器件，工作电流 ≤100 mA；上电后约 30 s 数据才稳定（ESPHome `STABILISING_MS = 30000`）。
+- PMS 不能直接照搬 ESPHome 的被动/睡眠模式：深睡唤醒后计时从 0 开始，等不到测量。必须 `update_interval: 0s`（主动连续）+ 硬件控制 5 V 通断。
+- 2×18650 并联要求同型号、同批次、并联前压差 <0.05 V；保护按整包做，另加每节 PTC。
+- 14500 必须是 **3.7 V 锂离子**，不能用 LiFePO4。
 
 ---
 
 ## 2. 总体方案
 
+### 2.1 电源与负载共享
+
 ```
-USB-C 5V ── TP4056 充电/保护模块 ── 18650/14500 裸电芯（经 PTC）
+USB-C 5V ── TP4056 充电/保护模块 ── 18650/14500 裸电芯（每节经 PTC）
                  │
-                 ├── SS34 ── Vsys ── HT7833 ── 3V3 ── ESP-12F + AHT20/BMP280 模块
+                 ├── SS34 ── Vsys ── HT7833 ── 3V3 ── ESP-12F + 传感器
                  │             ▲
-                 │             │
-                 │        AO3401（负载共享 P-MOS）
-                 │             ▲
-                 │        2N3906（栅极驱动）
+                 │             └─ AO3401（负载共享 P-MOS）
                  │
                  └── 电池电压分压 → A0
                  └── USB 检测分压 → GPIO14
+
+主卧额外：
+Vsys ── AO3401（PMS 5V 开关）── 5V 升压模块 ── 5V_PMS ── PMS5003
+                              ▲
+                        2N3904 + GPIO15（高=开，10k 下拉）
 ```
 
-- USB 插入：负载由 USB 经 SS34 供电，电池只走 TP4056 充电，充电器能正常判满/截止。
-- USB 拔出：AO3401 导通，电池经低 Rds(on) 给 Vsys 供电；切换瞬间由体二极管兜底。
-- Vsys 经 HT7833 降到 3.3 V，供 ESP-12F 和 AHT20+BMP280 模块。
-- ESP-12F 深睡 5 分钟，醒来采样 AHT20/BMP280 和电池，连 WiFi/API，发布后睡回去。
-- USB 插入时通过 GPIO14 检测到 VBUS，`deep_sleep.prevent`，设备保持在线。
+- USB 插入：负载由 USB 经 SS34 供电，电池只走 TP4056 充电；GPIO14 检测到 VBUS，`deep_sleep.prevent`，设备保持在线。
+- USB 拔出：AO3401 导通，电池经 HT7833 给 ESP 供电；下次采样结束后重新深睡。
+- 主卧 PMS 的 5 V 从 **Vsys** 取电，不从 OUT+ 取，避免插 USB 时还在吃电池。
+- 深睡时 GPIO15 高阻，外部 10k 下拉保证 PMS 开关关断；GPIO15 同时是 ESP8266 boot strap，上电天然为低，PMS 不会在启动时误开。
 
----
-
-## 3. 模块与物料清单
-
-| 模块/器件 | 建议规格 | 数量 | 说明 |
-|---|---|---|---|
-| ESP-12F 裸模块 | 安信可 AI-Thinker ESP-12F，24×16 mm，22 个半孔焊盘（2.0 mm 间距），无板载 LDO/串口芯片 | 1 | 直接贴焊在载板上；3V3 由载板 HT7833 供；天线一端必须做净空 |
-| AHT20+BMP280 二合一模块 | 16×16 mm，4 脚 I2C（丝印 SCL/GND/SDA/VDD），VDD 2.0–5 V，φ2 mm 安装孔、孔距 12 mm，附 20.5 cm 4P 线 | 1 | 温度/湿度来自 AHT20（0x38），气压来自 BMP280（0x76/0x77）；资料标称工作 23 µA、休眠 0.25 µA；载板用同规格 4P 座或焊 4 个焊盘 |
-| TP4056 Type-C 充电保护模块 | DW01A + 8205A，5 V/1 A，IN±/B±/OUT± 六焊盘 | 1 | **这块就是电池保护板**，裸电芯只接它 |
-| HT7833-A-EV LDO **芯片** | SOT-89-3，3.3 V / 500 mA，静态 4 µA | 1 | **不是带排针的模块**，直接贴片在载板上（U3）；IN 侧 10 µF、OUT 侧 470 µF；TAB 是散热面，覆铜面积按手册留。引脚顺序以规格书/U3 实测为准（见 6.1.1） |
-| 电池盒 | 18650 或 14500，外接引线 | 1 | 裸电芯；换电池只换电池盒，载板不动 |
-| PTC 自恢复保险丝 | **1812L200/8GR**（LCSC C18198338），1812 封装，I_hold 2 A / I_trip 4 A / 8 V / 初始阻值 20 mΩ | 1 | 串在电池座与 TP4056 B+ 之间（F1）；4 A 跳闸高于 DW01A 的过流点，正常不动作，作第二级保护 |
-| AO3401 | SOT-23 P-MOS | 1 | 负载共享 |
-| 2N3906 | SOT-23/TO-92 PNP | 1 | 栅极驱动，保证 USB 时关断 |
-| SS34 | SMA 肖特基 | 1 | USB 5V → Vsys |
-| 2N3904 + 100 nF + 10k + 100k | 可选 USB 插入唤醒 | 1 组 | 不加则深睡中插 USB 最多 5 分钟才上线 |
-| 电阻 | 10k×4、100k×3、470k、180k、470 Ω | | 见第 5 节 |
-| 电容 | 100 nF×8（0805 X7R 50 V）、10 µF×1、100 µF×1、470 µF×1 | | 10 µF：0805 X5R；100 µF：**CASE-C 6032 钽电容 ≥10 V**（见下）；470 µF：φ8 贴片铝电解，靠近 ESP-12F |
-| 编程排针 | 1×6 2.54 mm（TX/RX/GND/3V3/GPIO0/RST） | 1 | 首次 UART 烧录 |
-| 电池连接器 | JST-PH 2P 或焊盘 | 1 | 防反插，丝印标极性 |
-| 按键 | RST / GPIO0 贴片轻触开关 | 2 | 裸模块没有按键，必须外挂 |
-| 电源开关 | 可选 | 1 | 串在 OUT+ 到负载 |
-| M2.5 铜柱/螺丝 | 4 | | 安装孔 |
-| USB 5V/2A 充电头 | 1 | | 500 mA 充电 + WiFi 峰值 |
-
-说明：AHT20 + BMP280 二合一模块通常比一只 GY-BME280 便宜；模块自带 4P 端子线，载板可放对应 4P 座，或直接焊模块背面的 SCL/GND/SDA/VDD 焊盘。线序以模块丝印和万用表实测为准（见第 11 节）。原理图目前按 **AHT20、BMP280 各自独立的 4 脚模块** 留座（U4/U5），并另留 BME280 六脚位 H1；若最后买到的是二合一模块，只需接到 U4 或 U5，封装和网络都不用改。
-
-电容材质与耐压（原理图现有选型）：
-
-- **C1 = 10 µF** 是 **0805 X5R 陶瓷电容（MLCC）**，不是电解；耐压 50 V，余量充足。
-- **C2 = 100 µF** 是 **CASE-C 6032 钽电容**，接在 VSYS 上。USB 插入时 VSYS 最高约 4.6 V，6.3 V 耐压只剩约 27% 余量，低于钽电容常用的 ≤50% 降额；下单时换成 **10 V 或 16 V** 同容值。
-- **C3 = 470 µF** 是 **φ8 贴片铝电解**（脚距 9.3 mm），不是直插件；高度决定整板厚度。
-- 100 nF 全部为 0805 X7R 50 V。
-
----
-
-## 4. 电池兼容性（18650 / 14500）
-
-两者都是 3.7 V 锂离子（满 4.2 V、空 3.0 V），**充电、保护、采样、固件完全通用**；因为电池是外接引线，换电池只需换电池盒和 JST-PH 插头。
-
-- **14500 必须是 3.7 V 锂离子（LiCoO2/NMC）**。**不能用 LiFePO4 14500**（标称 3.2 V、满 3.6 V），TP4056 的 4.2 V 会过充。
-- 充电电流：18650 用 500 mA；14500 容量小（通常 600–1000 mAh），建议 **300–500 mA**。TP4056 模块默认 1 A，需要把 RPROG 从 1.2k 改成 **2.4k（500 mA）**；若 14500 小于 800 mAh，改 **4k（300 mA）**。
-- 14500 内阻比 18650 高，WiFi 发射时电压跌落更明显；固件在 WiFi 连接前先采样电池，百分比按空载附近读数计算，仍然只能算粗略值。
-- 低电截止、过放/过充保护、3.3 V LDO 都不变；TP4056 模块的 DW01 对两种电芯都适用。
-- 续航差异很大：14500 约 600–1000 mAh，5 分钟上报只能撑 **1.5–3 周**；如果主要用 14500，建议把上报改成 10–15 分钟。
-
-按每次唤醒 6–10 s、平均 80 mA、深睡 35–50 µA 估算，约 **40–65 mAh/天**：
-
-| 电芯 | 容量 | 5 分钟上报 | 10 分钟上报 |
-|---|---|---|---|
-| 18650 | 3000 mAh | 45–70 天 | 90–140 天 |
-| 14500 | 800 mAh | 12–19 天 | 24–38 天 |
-
----
-
-## 5. 载板电路
-
-### 5.1 电源路径
+### 2.2 电池模式时序
 
 ```
-USB-C 5V (TP4056 IN+) ──┬── SS34 ── Vsys ── HT7833 ── 3V3 ── ESP-12F + AHT20/BMP280 模块
+上电/唤醒
+  ├─ 延时 250 ms，等 USB 检测稳定
+  ├─ USB 在 → deep_sleep.prevent；否则 allow
+  ├─ 采样电池电压
+  ├─ 采样气候（AHT20/BMP280 或 BME280），延时 400 ms
+  ├─ 读 RTC boot counter
+  ├─ 主卧且第 1 次或每 6 次唤醒：
+  │    ├─ 等 WiFi + 时间同步
+  │    ├─ 23:00–07:00 → 跳过 PMS
+  │    └─ 否则：GPIO15 高 → 等 30 s → 等数据 → 再等 5 s → 发布 → GPIO15 低
+  ├─ 等 WiFi/API
+  ├─ 延时 500 ms 让状态发完
+  └─ 电池 <3.50 V → 睡 30 min；否则睡设定间隔
+```
+
+### 2.3 USB 在线模式
+
+- `deep_sleep.prevent` 生效，设备常在线；
+- `interval: 10min` 刷新气候；主卧另外 `interval: 60min` 采样 PMS（夜间同样跳过）；
+- 拔 USB 后等当前脚本结束，二次确认后深睡。
+
+---
+
+## 3. 载板与引脚
+
+### 3.1 一块载板，三种装配
+
+原理图沿用 `hardware/室内天气站` 的 P1（电源/ESP）+ P2（传感器/唤醒），新增 **P3（PMS5003）**。
+
+| 装配 | H1（BME280） | U4（AHT20） | U5（BMP280） | P3（PMS） | J4/F2（第二电池） |
+|---|---|---|---|---|---|
+| 客厅 | 装 | 空 | 空 | 空 | 空 |
+| 主卧 | 空 | 装 | 装 | 装 | 装 |
+| 书房 | 空 | 装 | 装 | 空 | 空 |
+
+- 板子按主卧尺寸做（约 80×60 mm，实测后定），客厅/书房 PMS 区域空贴；不为两台气候站单独再做一版。
+- PMS 段的 SMD（P-MOS/NPN/电阻）可三块全贴，只空贴升压模块和 8P 座，BOM 更简单。
+- 传感器仍经 4P/6P 线引出；AHT20/BME280 不要贴着 TP4056、升压电感和 PMS 出风口。
+
+### 3.2 引脚分配（重要）
+
+| 功能 | 引脚 | 说明 |
+|---|---|---|
+| I2C SDA | D1/GPIO5 | 不动 |
+| I2C SCL | D2/GPIO4 | 不动 |
+| USB 检测 | D5/GPIO14 | 保持现有设计；100k/180k 分压 |
+| PMS TX → ESP RX | D6/GPIO12 | 1k 串联 + 10k 下拉；9600 软串口 |
+| PMS 5V 使能 | D8/GPIO15 | 10k 下拉（boot strap）+ 10k 基极电阻 + 2N3904 + AO3401 |
+| 电池采样 | A0 | 470k/100k，4.2 V → 0.737 V |
+| 深睡唤醒 | GPIO16 → 470 Ω → RST | 不动 |
+| 后备硬件串口 | D7/GPIO13 | 留空；软串口不稳时改硬件 UART |
+
+为什么 PMS 电源用 GPIO15：
+
+- 旧 `weatherstation_zhuwo.yaml` 用 **D0/GPIO16** 控制 PMS 电源；新板 GPIO16 已经接 RST 做深睡唤醒，不能再用。
+- 独立 PMS 站的文档用 GPIO14 做 PMS 电源、GPIO4 做 USB 检测；本载板有 I2C（GPIO4/5），GPIO14 继续做 USB 检测，不照搬。
+- GPIO15 是 boot strap，必须有 10k 下拉；正好保证上电和深睡时 PMS 关断；GPIO15 高 = 开。
+- D7/GPIO13 留空，保留“软串口改硬件串口”的后备路径（届时 `logger: baud_rate: 0`）。
+
+### 3.3 PMS 段
+
+```
+Vsys ── AO3401(S) ── AO3401(D) ── 升压 IN
+          G ── 100k ── Vsys
+          G ── 2N3904 C
+GPIO15 ── 10k ── 2N3904 B；B ── 100k ── GND；E ── GND
+
+升压 OUT ── 5V_PMS ── 470 µF + 100 nF ── PMS5003 VCC
+升压 IN ── 100 µF
+```
+
+- GPIO15 高：NPN 导通，P-MOS 栅极被拉到约 0 V，5 V 支路导通。
+- GPIO15 低/高阻（深睡）：NPN 关断，100k 把栅极拉回 Vsys，P-MOS 关断。
+- 升压模块优先选带 EN 的 5 V/1 A 型号；有 EN 就把它接到 IN+（通电即使能），开关仍由 P-MOS 做，保证断电彻底。
+- 5V 输出 470 µF 靠近 PMS 接口；升压输入 100 µF 抑制启动冲击。
+- PMS 只接 VCC/GND/TX；RX、SET、RESET 悬空。**不要**在 5 V 断电时把 SET/RESET 接到常开的 3.3 V。
+- PMS TX 是 3.3 V 逻辑，1k 串联限制断电回灌；D6 加 10k 下拉（GPIO12 是 boot strap）。
+
+### 3.4 第二电池输入
+
+- 主卧用 J1 + J4 两个 JST-PH 2P，分别经 F1/F2（1812L200，2 A/8 V）接到 BAT+/BAT-；
+- 两节电芯并联，TP4056+DW01A 保护整包；单节节点只装 J1/F1；
+- 丝印标正负极；两节电池引线等长，插头防反。
+
+---
+
+## 4. 物料清单
+
+### 4.1 整机数量（3 台）
+
+| 模块/器件 | 规格 | 数量 | 说明 |
+|---|---|---|---|
+| ESP-12F 裸模块 | 安信可 AI-Thinker，24×16 mm，22 个半孔焊盘，无 LDO/串口芯片 | 3（+2 备） | 直接贴焊；天线端净空 |
+| TP4056 Type-C 充电保护模块 | DW01A + 8205A，5 V/1 A | 3 | 裸电芯唯一保护；RPROG 按节点改 |
+| HT7833-A-EV | SOT-89-3，3.3 V/500 mA，静态 4 µA | 3 | 贴片；IN 10 µF、OUT 470 µF |
+| AHT20 单模块 | 4 脚 I2C，VDD 2.0–5 V，0x38 | 2（新买） | 主卧、书房各一 |
+| BMP280 模块 | 4 脚 I2C，0x76（SDO 接 GND） | 2（现有） | 主卧、书房继续用 |
+| BME280 模块 | 6 脚 I2C，0x76 | 1（现有） | 客厅；接 H1 |
+| PMS5003 | 5 V，UART 9600，8P 线 | 1（现有） | 主卧；接口以实物线序为准 |
+| 5 V 升压模块 | 5 V/1 A，优先带 EN | 1 | 主卧 PMS；输出调到 5.0 V 并锁死 |
+| AO3401 | SOT-23 P-MOS | 4 | 3 组负载共享 + 1 组 PMS 开关 |
+| 2N3906 | SOT-23/TO-92 PNP | 3 | 负载共享栅极驱动 |
+| 2N3904 | SOT-23/TO-92 NPN | 4 | 3 组 USB 插入唤醒 + 1 组 PMS 开关 |
+| SS34 | SMA 肖特基 | 3 | USB 5V → Vsys |
+| PTC 自恢复保险丝 | 1812L200/8GR，2 A/8 V，1812 | 4 | 3 台各 1，主卧第二节约 1 |
+| 电池连接器 | JST-PH 2P | 4 | 3 台各 1，主卧第二节约 1 |
+| 18650 电池盒 | 外接引线 | 3 位 | 主卧 2 位、客厅 1 位 |
+| 14500 电池盒 | 外接引线 | 1 | 书房 |
+| 电阻 | 10k、100k、470k、180k、470 Ω、1.2k、4k | 按 BOM | 1.2k=RPROG 1A；4k=300mA |
+| 电容 | 100 nF（0805 X7R 50 V）、10 µF、100 µF、470 µF、100 µF（PMS 输入） | 按 BOM | 见 4.2 |
+| 编程排针 | 1×6 2.54 mm（TX/RX/GND/3V3/GPIO0/RST） | 3 | 首次 UART 烧录 |
+| 按键 | RST / GPIO0 贴片轻触 | 6 | 裸模块没有按键 |
+| M2.5 铜柱/螺丝 | 4/台 | 12 | 安装孔 |
+| USB 5V/2A 充电头 | 3 | 主卧 1 A 充电 + PMS 0.2 A |
+
+说明：
+
+- AHT20、BMP280 各自独立的 4 脚模块接 U4/U5；如果以后换成 AHT20+BMP280 二合一模块，只需接到 U4 或 U5，封装和网络不用改。
+- 客厅 BME280 接 H1（1=3V3、2=GND、3=SCL、4=SDA、5=3V3、6=GND；CSB 接 3V3、SDO 接 GND 选 0x76）。装 H1 前用万用表核对模块丝印。
+- 14500 容量未知，先按 800 mAh 估算；低于 800 mAh 就把书房间隔改成 20 min 或充电电流降到 300 mA 以下。
+
+### 4.2 电容材质与耐压
+
+- **C1 = 10 µF**：0805 X5R 陶瓷（MLCC），不是电解；50 V。
+- **C2 = 100 µF**：CASE-C 6032 钽电容，挂在 VSYS；USB 插入时最高约 4.6 V，**下单换 10 V 或 16 V**（6.3 V 只剩约 27% 余量）。
+- **C3 = 470 µF**：φ8 贴片铝电解，脚距 9.3 mm，靠近 ESP-12F；高度决定整板厚度。
+- PMS 输入 100 µF、输出 470 µF：按实际升压模块选型；输出电容靠近 8P 座。
+- 100 nF 全部 0805 X7R 50 V。
+
+---
+
+## 5. 电池
+
+### 5.1 18650 / 14500
+
+两者都是 3.7 V 锂离子（满 4.2 V、空 3.0 V），充电、保护、采样、固件通用；电池外接引线，换电池只换电池盒和 JST 插头。
+
+- **14500 必须是 3.7 V 锂离子**；**不能用 LiFePO4**（3.2 V 标称、满 3.6 V），TP4056 的 4.2 V 会过充。
+- 18650 用 1 A 充电（0.33C）；14500 用 300–500 mA（0.4–0.6C）。容量未知时先 300 mA。
+- 14500 内阻比 18650 高，WiFi 发射时压降更明显；固件在 WiFi 前采样电池。
+- 低电截止 3.50 V；DW01A 过放保护在更低电压兜底。
+
+### 5.2 主卧 2×18650 并联
+
+- 两节必须**同型号、同批次**（用户确认同批次）；并联前逐节测电压，压差 **<0.05 V** 再并。
+- 每节单独 2 A PTC + JST 座（J1/F1、J4/F2）；TP4056+DW01A 保护整包。
+- 充电 1 A（0.5 A/节，约 6–7 h）；密闭壳里 TP4056 发热明显就降到 500 mA（RPROG 2.4k）。
+- 并联不需要均衡，但弱电芯会拖累整包；不要混用新旧/不同容量电芯。
+- 第一次充电有人值守；电池盒固定、引线加 strain relief。
+
+### 5.3 充电电流与 RPROG
+
+| 节点 | 电芯 | 充电电流 | RPROG | 备注 |
+|---|---|---|---|---|
+| 主卧 | 2×18650 并联 | 1 A（0.5 A/节） | 1.2k | 2 A 充电头；TP4056 热就降 500 mA |
+| 客厅 | 1×18650 | 1 A | 1.2k | 0.33C |
+| 书房 | 1×14500 | 300 mA | 4k | ≥800 mAh 可改 500 mA（2.4k） |
+
+### 5.4 续航估算
+
+按 18650 3000 mAh、14500 800 mAh、80% 可用容量、每次唤醒 6–10 s/80 mA、PMS 每次 2.0–2.3 mAh 估算；实际按电芯容量折算：
+
+| 节点 | 间隔 | 估算续航 |
+|---|---|---|
+| 客厅 | 5 min | 40–60 天 |
+| 书房 | 15 min | 35–55 天 |
+| 书房（改 10 min） | 10 min | 24–38 天 |
+| 主卧 | 气候 10 min + PMS 60 min（夜间停） | 75–90 天 |
+| 主卧（夜间不停） | 同上 | 60–65 天 |
+| 主卧（PMS 30 min） | 气候 10 min + PMS 30 min | 33–40 天 |
+
+主卧能耗大头是 PMS 预热，不是气候采样；气候 10 min 与 5 min 差别约 25 mAh/天。PMS 从 30 min 改 60 min、加夜间停，能把续航拉长近一倍。
+
+---
+
+## 6. 电路细节
+
+### 6.1 电源路径
+
+```
+USB-C 5V (TP4056 IN+) ──┬── SS34 ── Vsys ── HT7833 ── 3V3 ── ESP-12F + 传感器
                         │             ▲
-                        │             │ S
-                        │             └─ AO3401 (D=OUT+, G, S=Vsys)
+                        │             └─ AO3401（D=OUT+, S=Vsys, G）
                         │                       │
-                        │                       └─ Q2 2N3906 集电极 (E=IN+, B=10k→GND)
+                        │                       └─ Q2 2N3906 C（E=USB_5V, B=10k→GND）
                         │                                  │
-                        │                                100k
-                        │                                  │
-                        │                                 GND
-                        └── 10k 泄放 ── GND
+                        │                                100k → GND
+                        │
+                        └── 10k 泄放 → GND
 
-18650/14500 + ── PTC ── TP4056 B+          TP4056 OUT+ ── AO3401 D
-电池 - ───────────────── TP4056 B-          TP4056 OUT- ── GND（系统地）
+电池 + ── PTC ── TP4056 B+      TP4056 OUT+ ── AO3401 D
+电池 - ──────── TP4056 B-      TP4056 OUT- ── GND（系统地）
 ```
 
-- TP4056 模块必须是**带 DW01A + 两个 8205A 保护**的版本；它是裸电芯的唯一保护。
-- 电池 **+** 经 PTC（F1，2 A/8 V 1812）接 TP4056 B+，电池 **-** 直接接 B-；负载接 OUT+/OUT-；系统 GND = OUT-。
-- SS34 从 USB 5V 到 Vsys；AO3401 的源极接 Vsys、漏极接 OUT+、体二极管方向为 OUT+ → Vsys。
+- TP4056 模块必须是**带 DW01A + 两个 8205A 保护**的版本。
+- 电池 + 经 PTC 接 B+，电池 - 接 B-；负载接 OUT+/OUT-；系统 GND = OUT-。
+- SS34 从 USB 5V 到 Vsys；AO3401 源极接 Vsys、漏极接 OUT+。
 - 2N3906 发射极接 USB 5V，基极经 10k 到 GND，集电极接 AO3401 栅极；栅极再经 100k 到 GND。
-  - USB 插入：PNP 导通，栅极被拉到约 5 V，Vgs 为正，AO3401 可靠关断。
+  - USB 插入：PNP 导通，栅极约 5 V，Vgs 为正，AO3401 关断。
   - USB 拔出：PNP 关断，100k 把栅极拉到 GND，AO3401 导通。
-  - USB 5V 上的 10k 泄放让 PNP 发射极和栅极快速掉电，保证切换干脆。
-- 只用 10k/100k 分压驱动栅极时，Vgs 接近 0，热态可能微导通，不要省掉 PNP。
+- 只用 10k/100k 分压驱动栅极时 Vgs 接近 0，热态可能微导通；不要省掉 PNP。
 
-### 5.2 采样与检测
+### 6.2 采样与检测
 
 | 功能 | 接法 |
 |---|---|
 | 电池电压 | OUT+ → 470k → A0（TOUT）→ 100k → GND；A0 对 GND 加 100 nF；4.2 V → 0.737 V |
-| USB 检测 | USB 5V → 100k → GPIO14 → 180k → GND；5 V 时约 3.2 V，悬空时被 180k 拉低；GPIO14 加 100 nF |
+| USB 检测 | USB 5V → 100k → GPIO14 → 180k → GND；5 V 时约 3.2 V；GPIO14 加 100 nF |
 | 深睡唤醒 | GPIO16 → 470 Ω → RST |
-| I2C | GPIO5 = SDA（D1）、GPIO4 = SCL（D2）→ 二合一模块 4P 接口（丝印 SCL/GND/SDA/VDD）；模块自带 I2C 上拉，载板不再加；4P 线约 20 cm，100 kHz 下可用；插线前用万用表核对 VDD/GND，线色不可信 |
-| 可选 USB 插入唤醒 | USB 5V → 100 nF → 10k → 2N3904 基极；基极 100k → GND；发射极 GND；集电极 → RST。插入时产生复位脉冲，设备立刻启动并检测到 USB |
+| I2C | GPIO5 = SDA（D1）、GPIO4 = SCL（D2）；模块自带上拉，载板不加；100 kHz |
+| 可选 USB 插入唤醒 | USB 5V → 100 nF → 10k → 2N3904 B；B 100k → GND；E GND；C → RST |
 
 **GPIO14 不要开内部下拉**，否则 100k/180k 分压的高电平会被拉到输入阈值以下。
 
-### 5.3 ESP-12F 支持电路
+### 6.3 ESP-12F 支持电路
 
 - EN/CH_PD → 10k → 3V3
-- GPIO15 → 10k → GND
+- GPIO15 → 10k → GND（PMS 开关复用这个下拉）
 - GPIO0 → 10k → 3V3，按键到 GND（烧录）
 - GPIO2 → 10k → 3V3
 - RST → 10k → 3V3；RST → 100 nF → GND；复位按键到 GND
 - GPIO16 → 470 Ω → RST
-- 3V3 由 HT7833 提供；裸 ESP-12F 模块自身没有 LDO 和串口芯片，深睡电流天然是芯片级的，不需要任何拆除。
-- 裸模块没有复位/烧录按键，RST 与 GPIO0 各外挂一只轻触开关；也没有 USB 转串口，首次烧录走 UART 排针。
+- 3V3 由 HT7833 提供；裸 ESP-12F 没有 LDO/串口芯片。
+- 裸模块没有复位/烧录按键，RST 与 GPIO0 各外挂一只轻触开关；首次烧录走 UART 排针。
 - 烧录排针：TX / RX / GND / 3V3 / GPIO0 / RST。
 - ⚠️ 用 USB 给板子供电时，不要同时把串口适配器的 3.3 V 接到板上 3V3，会倒灌。
 
-### 5.4 网络表（建议）
+### 6.4 网络表（建议）
 
 | 网络 | 连接 |
 |---|---|
 | `USB_5V` | TP4056 IN+、SS34 阳极、2N3906 E、USB 检测 100k、10k 泄放、可选唤醒 100 nF |
-| `VSYS` | SS34 阴极、AO3401 S、HT7833 IN、10 µF + 100 µF |
-| `3V3` | HT7833 OUT、ESP-12F 3V3、AHT20/BMP280 模块 VDD、470 µF + 100 nF |
-| `BAT+` | 电池连接器 + → PTC → TP4056 B+ |
-| `BAT-` | 电池连接器 - → TP4056 B- |
+| `VSYS` | SS34 阴极、AO3401 S、HT7833 IN、PMS 开关 P-MOS S、10 µF + 100 µF |
+| `3V3` | HT7833 OUT、ESP-12F 3V3、传感器 VDD、470 µF + 100 nF |
+| `5V_PMS` | 升压 OUT、470 µF、PMS VCC、100 nF |
+| `BAT+` | J1/F1、J4/F2 → TP4056 B+ |
+| `BAT-` | J1/J4 → TP4056 B- |
 | `OUT+` | TP4056 OUT+、AO3401 D、470k 分压上端 |
 | `GND` | TP4056 IN-/OUT-、所有模块 GND |
 | `A0` | 470k/100k 中点 → ESP-12F TOUT |
 | `GPIO14` | 100k/180k 中点 |
-| `RST` | 10k 上拉、100 nF、按键、GPIO16（经 470 Ω）、可选 2N3904 C |
-| `SDA/SCL` | GPIO5 / GPIO4 → 模块 4P 接口的 SDA/SCL（模块自带 4.7–10 kΩ 上拉） |
+| `GPIO15` | 10k 下拉、10k → 2N3904 B |
+| `D6` | PMS TX → 1k → GPIO12；10k 下拉 |
+| `RST` | 10k 上拉、100 nF、按键、GPIO16（470 Ω）、可选 2N3904 C |
+| `SDA/SCL` | GPIO5 / GPIO4 → 模块 4P/6P 接口 |
 | `TX/RX` | GPIO1 / GPIO3 → 编程排针 |
-
-二合一模块通过 4P 座或 4 个焊盘接到载板：3V3→VDD、GND→GND、SDA/SCL 按模块丝印；模块自带 I2C 上拉，载板不再加。优先用附带的 20 cm 4P 线，把模块放到壳体通风/远离热源的位置，线在壳内盘好并加 strain relief；若追求最短走线，也可直接焊模块背面 4 个焊盘。模块 VDD 旁放 100 nF。若实测深睡电流偏高且确认来自模块板载 LDO，可用一个 GPIO 控制 P-MOS 断电，但固件必须在测量前重新上电并等待 AHT20 初始化；默认方案不建议加。
 
 ---
 
-## 6. PCB 设计约束
+## 7. PCB 设计约束
 
-- 2 层、1.6 mm FR4、1 oz 铜，嘉立创常规工艺；目标尺寸约 **65×50 mm**（按实测模块调整），4× M2.5 安装孔。
-- **ESP-12F 天线净空**：裸模块直接贴焊在载板上，天线端外伸到板边之外，天线正下方与两侧 15 mm 内**不铺铜、不走线**（含 GND 铜皮）；模块底下可留大面积 GND 作屏蔽，但要止于天线根部之前。若机械上无法外伸，就在天线下方开槽。
-- **AHT20/BMP280 模块热隔离与通风**：模块经 4P 线接到载板的 U4/U5，放在壳体进风口的通风区（外壳开百叶窗/透气膜，板下可开长槽），远离 TP4056/DW01A、HT7833、ESP-12F 天线和充电大电流路径；线要固定、避免与天线平行。AHT20 湿度需要空气流通，不能完全密封。
-- **传感器接口**：模块不上板，板上只放 U4/U5 的 1×4P 2.54 直插排针，留出插拔和盘线空间；排针加插头高度约 5 mm，外壳要留余量。模块自身的 16×16 mm 外形、φ2 孔只影响壳体固定，不影响载板板框。
-- **USB-C 在板边**：U2（TP4056 接口弯排针）放在板边，使插在其上的 TP4056 模块 Type-C 座伸出板边、插线不受阻；若改用短线连接，则 Type-C 位置由壳体开孔反推。模块 LED 要可见。
-- 大电流路径：电池/充电 1 A 走 ≥1.0 mm 或铺铜；5 V/Vsys ≥0.6 mm；3V3 ≥0.6 mm。
-- 功率地与信号地单点汇合；A0/USB 检测分压靠近 ESP-12F，远离充电大电流环路。
-- 丝印标出模块引脚、电池极性、3V3/GND、警告；测试点留焊盘。
+- 2 层、1.6 mm FR4、1 oz 铜，嘉立创常规工艺；目标尺寸约 **80×60 mm**（按实测模块调整），4× M2.5 安装孔。
+- **ESP-12F 天线净空**：天线端外伸到板边之外；天线正下方与两侧 15 mm 内不铺铜、不走线（含 GND 铜皮）；模块底下可留 GND，但要止于天线根部之前。若机械上无法外伸，就在天线下方开槽。
+- **PMS 段**：升压输入电容 → 电感 → 开关管/二极管 → 输出电容的环路尽量小；开关节点不铺铜；升压电感和开关节点远离天线和 AHT20 引线；8P 座放板边，留线缆弯折和 strain relief。
+- **5V 路径**：PMS 峰值 100 mA，5V_PMS 走线 ≥0.5 mm；升压输入约 160–200 mA，走线 ≥0.6 mm；电池/充电 1 A 走 ≥1.0 mm 或铺铜。
+- **传感器热隔离与通风**：AHT20/BMP280/BME280 经排线放在壳体进风区，远离 TP4056、升压电感、ESP-12F 天线和充电大电流路径；AHT20 湿度需要空气流通，不能完全密封。
+- **USB-C 在板边**：U2（TP4056 接口弯排针）放板边，使 Type-C 座伸出板边；模块 LED 可见。
+- **电池接口**：J1/J4 放板边，丝印标极性；主卧两节引线等长；PTC 靠近座子。
+- 功率地与信号地单点汇合；A0/USB 分压靠近 ESP，远离升压/充电环路。
+- 丝印标出模块引脚、电池极性、3V3/GND、5V_PMS、GPIO15、D6、警告；测试点留焊盘。
 
-### 6.1 画板前置清单（开工门槛）
+### 7.1 画板前置清单（开工门槛）
 
-每一项都直接绑定某个封装或板框尺寸，缺一项就可能整板报废。
+每一项都绑定某个封装或板框尺寸，缺一项就可能整板报废。
 
-> **以原理图为准**：载板实际对应 `hardware/室内天气站/` 的 P1 + P2。除 ESP-12F 裸模块直接贴焊外，其余模块都经 2.54 mm 排针/端子接入，所以要量的是**排针位置**、**ESP-12F 焊盘与天线朝向**和**引出线怎么走**，不是模块的安装孔。本节与第 3、5 节的文字描述冲突时，按原理图执行。
+> **以原理图为准**：载板对应 `hardware/室内天气站/` 的 P1 + P2 + 新增 P3。除 ESP-12F 裸模块直接贴焊外，其余模块都经 2.54 mm 排针/端子接入，所以要量的是**排针位置**、**ESP-12F 焊盘与天线朝向**和**引出线怎么走**。
 
-#### 6.1.1 器件与实物尺寸（必须实测）
+#### 7.1.1 器件与实物尺寸（必须实测）
 
 | 位号 | 原理图器件 | 封装 | 原理图当前引脚 | 必须实测/确认 |
 |---|---|---|---|---|
-| U2 | 1×6 弯排针 2.54（TP4056 接口） | HDR-TH_6P-P2.54-V-M-2 | 1=USB_5V, 2=GND, 3=BAT+, 4=BAT-, 5=OUT+, 6=GND | 6 个网络是否与 TP4056 模块丝印同序；弯针朝板内还是板外；Type-C 座朝向与离板高度 |
-| U3 | HT7833-A-EV（**芯片，不是模块**） | SOT-89-3 | 1=GND, 2=VSYS(IN), 3=3V3(OUT) | IN/GND/OUT 与 SOT-89 引脚（含中间 TAB）一致；散热焊盘面积 |
+| U2 | 1×6 弯排针 2.54（TP4056 接口） | HDR-TH_6P-P2.54-V-M-2 | 1=USB_5V, 2=GND, 3=BAT+, 4=BAT-, 5=OUT+, 6=GND | 6 个网络是否与 TP4056 模块丝印同序；弯针朝向；Type-C 座朝向与离板高度 |
+| U3 | HT7833-A-EV（芯片） | SOT-89-3 | 1=GND, 2=VSYS(IN), 3=3V3(OUT) | IN/GND/OUT 与 SOT-89 引脚（含 TAB）一致；散热焊盘面积 |
 | U4 | 1×4P 直插 2.54（AHT20） | CONN-TH_4P-P2.54 | 1=SCL, 2=GND, 3=SDA, 4=3V3 | 座序与模块丝印 SCL/GND/SDA/VDD 一致；用 4P 线引出还是直插 |
-| U5 | 1×4P 直插 2.54（BMP280） | CONN-TH_4P-P2.54 | 1=SCL, 2=GND, 3=SDA, 4=3V3 | 同上；BMP280 的 SDO 接法决定 0x76/0x77 |
-| H1 | 1×6P 直插 2.54（BME280 备用） | CONN-TH_LAIL-PZ2.54-6P-L | 1=3V3, 2=GND, 3=SCL, 4=SDA, 5=3V3, 6=GND | **是否装**；不装则只留焊盘并丝印标注；CSB/SDO 现为文字标注，需按模块接 1/5、2/6 |
+| U5 | 1×4P 直插 2.54（BMP280） | CONN-TH_4P-P2.54 | 1=SCL, 2=GND, 3=SDA, 4=3V3 | 同上；BMP280 的 SDO 决定 0x76/0x77 |
+| H1 | 1×6P 直插 2.54（BME280） | CONN-TH_LAIL-PZ2.54-6P-L | 1=3V3, 2=GND, 3=SCL, 4=SDA, 5=3V3, 6=GND | 是否装；CSB/SDO 按模块接 1/5、2/6 |
+| U6 | 5 V 升压模块 | 按实物 | IN+/IN-/OUT+/OUT-（可能带 EN） | 输入/输出引脚、尺寸、安装孔、EN 位置；输出电压调到 5.0 V 并锁死 |
 | J1 | PH2.0 2P 电池座 | CONN-TH_2P-P2.00 | 1=BAT_RAW, 2=BAT- | 出线方向、插头高度、丝印正负极 |
 | J2 | 1×6 弯排针（烧录） | HDR-TH_6P-P2.54-V-M-2 | 1=TX, 2=RX, 3=GND, 4=3V3, 5=GPIO0, 6=RST | 弯针朝向（烧录时线不压板）、间距 |
+| J3 | PMS5003 8P 接口 | 按实物 | VCC/GND/TX；其余 NC | 连接器规格（常见 1.25 mm）、线序、方向、离板高度 |
+| J4 | PH2.0 2P 第二电池座 | CONN-TH_2P-P2.00 | 与 J1 并联 | 只主卧装；与 J1 同向、丝印正负极 |
+| F1/F2 | 1812L200/8GR PTC | 1812 | 串在 J1/J4 与 BAT+ 之间 | 与座子距离、焊盘 |
 | SW1/SW2 | 3.9×3×2 mm 立贴轻触 | SW-SMD_L3.9-W3.0-P4.45 | SW1: 1=RST, 2=GND；SW2: 1=GPIO0, 2=GND | 侧按操作面朝向、外壳开孔位置 |
-| U1 | **裸 ESP-12F 模块**（直接贴焊） | WIFIM-SMD_ESP-12F | 半孔焊盘：RST/EN/GPIO0/2/4/5/12/13/14/15/16/TX/RX/3V3/GND 等 | 22 个焊盘与 2.0 mm 间距、模块 24×16 mm 外形、**天线在哪一端**；焊盘长度决定模块悬出板边的距离 |
-| C3 | 470 µF **贴片铝电解**（φ8，脚距 9.3 mm） | CAP-SMD_BD8.0… | — | 高度（限制整板厚度） |
+| U1 | 裸 ESP-12F 模块（直接贴焊） | WIFIM-SMD_ESP-12F | 半孔焊盘：RST/EN/GPIO0/2/4/5/12/13/14/15/16/TX/RX/3V3/GND 等 | 22 个焊盘与 2.0 mm 间距、模块 24×16 mm 外形、天线在哪一端；焊盘长度决定悬出板边的距离 |
+| C3 | 470 µF 贴片铝电解（φ8，脚距 9.3 mm） | CAP-SMD_BD8.0… | — | 高度（限制整板厚度） |
 
-- ESP-12F 裸模块：用万用表逐脚确认 3V3/GND/EN/GPIO0/2/4/5/12/13/14/15/16/TX/RX 与半孔焊盘的对应；确认天线在 16 mm 短边的哪一侧（决定模块朝向与净空方向）；半孔焊盘建议按实测宽度做焊盘，回流后不悬空。
-- 电容材质：C1 10 µF 是 0805 X5R MLCC（50 V），C2 100 µF 是 CASE-C 6032 钽电容（**下单换 10 V 以上**，6.3 V 在 VSYS 上余量不足），C3 470 µF 是 φ8 贴片铝电解；三种封装互不通用，BOM 不能混填。
-- AHT20 / BMP280 模块：核对 4P 端子/焊盘顺序（实物丝印为 SCL/GND/SDA/VDD）、VDD 范围（2.0–5 V）和板载上拉；AHT20 固定 0x38，BMP280 通常 0x76（SDO 决定，个别批次 0x77）。
-- 4P 端子线：线色/线序可能和丝印不一致，逐根用万用表确认后再插；确认端子规格（常见 1.0 mm 4P）以便选载板座。
+- ESP-12F：逐脚确认 3V3/GND/EN/GPIO0/2/4/5/12/13/14/15/16/TX/RX 与半孔焊盘对应；确认天线在 16 mm 短边的哪一侧。
+- 电容材质：C1 10 µF 0805 X5R MLCC（50 V）；C2 100 µF CASE-C 6032 钽电容（下单换 10 V 以上）；C3 470 µF φ8 贴片铝电解；三种封装互不通用。
+- AHT20/BMP280/BME280 模块：核对 4P/6P 端子或焊盘顺序、VDD 范围、板载上拉；AHT20 固定 0x38，BMP280/BME280 通常 0x76（SDO 决定）。
+- PMS5003：核对 8P 线序、连接器规格、VCC/GND/TX 位置、线长和弯折方向；线和端子逐根用万用表确认，不按颜色。
+- 18650/14500：电芯直径/长度、电池盒尺寸、固定方式；主卧两节并排/叠放方式；引线进 J1/J4 的方向。
+- 升压模块：输入/输出引脚、尺寸、安装方式、输出调到 5.0 V 后的纹波；关断时是否彻底断电。
 - 统一记录格式：**长×宽×高、焊盘间距与顺序、连接器出线方向、离板高度**——直接作为 EasyEDA 封装与 3D 干涉依据。
 
-#### 6.1.2 板框的三条硬约束
+#### 7.1.2 板框的三条硬约束
 
-板框不是先画个 65×50 再往里塞，而是由三处反推：
-
-1. **壳体内部净尺寸**（内壁到内壁，考虑拔模斜度）→ 外形上限；
+1. **共用外壳内部净尺寸**（内壁到内壁，考虑拔模斜度）→ 外形上限；外壳按主卧的 2×18650 + PMS 设计；
 2. **安装柱位置与高度** → 4×M2.5 孔坐标、底面元件允许高度；
-3. **USB-C 开孔位置与中心高度** → 由 U2 上 Type-C 座的实际位置反推，**必须在布局前锁死**，否则装进壳插不上线。
+3. **USB-C 开孔位置与中心高度** → 由 U2 上 Type-C 座的实际位置反推，**必须在布局前锁死**。
 
-另外两项一起定：**传感器通风口/百叶位置**（决定 U4/U5 放哪一侧）、**天线朝向**（不得对金属件或电池）。
+另外两项一起定：**PMS 进出风口位置**（决定 P3/8P 座放哪一侧）、**天线朝向**（不得对金属件或电池）。
 
-#### 6.1.3 电池方案
+#### 7.1.3 电池与外壳
 
-- 18650 还是 14500？电池盒尺寸与固定方式（粘壳内 / 板上卡座）；
-- 电池引线从哪个方向进 J1；
-- 布局分区顺序：`J1 → U2(BAT+/OUT+) → Q1/D1 → U3 → 3V3`，大电流路径尽量短直。
+- 主卧：2×18650 并排或叠放，电池盒固定方式（粘壳内 / 板上卡座）；两节引线从哪个方向进 J1/J4；
+- 客厅：1×18650；书房：1×14500（用隔件/占位板填满 18650 仓）；
+- 布局分区顺序：`J1/J4 → F1/F2 → U2(BAT+/OUT+) → Q1/D1 → U3 → 3V3`，大电流路径尽量短直；
+- PMS 腔与电池/充电腔隔开；AHT20/BME280 放在独立通风腔，不吸入 PMS 出风。
 
-#### 6.1.4 工艺参数
+#### 7.1.4 工艺参数
 
 | 项 | 取值 |
 |---|---|
@@ -243,53 +393,382 @@ USB-C 5V (TP4056 IN+) ──┬── SS34 ── Vsys ── HT7833 ── 3V3 
 | 最小线宽、间距 | 0.127 mm / 0.127 mm（嘉立创标准） |
 | 过孔 | 0.3 mm 孔 / 0.6 mm 焊盘，孔环 ≥0.13 mm |
 | 板边铜距 | ≥0.3 mm |
-| 贴片方式 | 嘉立创贴片（需 BOM + 坐标文件；无源件均为 Basic）或全手焊 |
+| 贴片方式 | 嘉立创贴片（BOM + 坐标文件；无源件均为 Basic）或全手焊 |
 | 板下通风长槽 | 属于铣槽，下单时勾选并给尺寸 |
 | 表面处理 | 沉金或喷锡，颜色不限 |
 
-#### 6.1.5 EDA 侧开工顺序
+#### 7.1.5 EDA 侧开工顺序
 
-1. 打开 PCB1，先画**板框 + 4 个定位孔**（没有板框，导入的器件无处安放）；
-2. `easyeda pcb import-changes` 导入 P1 + P2 的全部器件；
-3. `easyeda pcb config` 设设计规则，给 `USB_5V/VSYS/3V3/GND/BAT+/OUT+` 建电源网络类；
+1. 打开 PCB1，先画**板框 + 4 个定位孔**；
+2. `easyeda pcb import-changes` 导入 P1 + P2 + P3 的全部器件；
+3. `easyeda pcb config` 设设计规则，给 `USB_5V/VSYS/3V3/5V_PMS/GND/BAT+/OUT+` 建电源网络类；
 4. 布局 → **用户确认** → 再布线（确认前不做整板布线）；
-5. 壳体未定时，先做"模块摆放验证板"：65×50 矩形 + 4×M2.5，按实测外形摆一遍并导出正反面图看干涉，**先不布线**；壳体尺寸确定后只改板框和孔位，封装与网络不动。
+5. 壳体未定时，先做“模块摆放验证板”：80×60 矩形 + 4×M2.5，按实测外形摆一遍并导出正反面图看干涉，**先不布线**；壳体尺寸确定后只改板框和孔位，封装与网络不动。
 
 ---
 
-## 7. 固件方案（待实施，尚未写入工程）
+## 8. 固件方案（待实施，尚未写入工程）
 
-新配置**自包含**，不再使用 `weatherstation/base.yaml`、`weatherstation/living_room/` 软链接和 `sensors/bme280.yaml`（旧配置仍保留 BME280）；只复用 `common/base.yaml` 的 WiFi/API/OTA/日志/重启按钮（`!secret` 按 `common/` 目录解析）。
+新配置**自包含电池逻辑**，不再使用 `weatherstation/base.yaml`、旧房间软链接和 MQTT/Domoticz。WiFi/API 用新的 `common/base_battery.yaml`，不直接复用 `common/base.yaml`（后者带 `captive_portal`，电池节点 WiFi 失败时会开 AP 持续耗电）。
 
-> 下列 YAML 是建议方案，当前尚未替换 `weatherstation_livingroom.yaml`，也未编译。
+### 8.1 文件结构
+
+```
+common/base_battery.yaml                 # WiFi/API/OTA/logger/restart，无 captive_portal
+weatherstation_battery/
+  power.yaml                             # deep_sleep、globals、battery、USB 检测、USB 唤醒
+  sensors/
+    battery.yaml                         # A0 + 电量 template
+    aht20.yaml                           # AHT20 0x38
+    bmp280.yaml                          # BMP280 0x76，温度 internal
+    bme280.yaml                          # 客厅 BME280 0x76
+    pms5003.yaml                         # 原始 internal + 发布 template
+  usb_power.yaml                         # USB 检测（气候版）
+  usb_power_pms.yaml                     # 主卧版，拔 USB 时多等 measure_pms
+  pms_control.yaml                       # uart、GPIO15 开关、measure_pms 脚本、time
+weatherstation_livingroom_battery.yaml
+weatherstation_zhuwo_battery.yaml
+weatherstation_gongzuojian_battery.yaml
+```
+
+### 8.2 公共配置
+
+`common/base_battery.yaml`：
+
+```yaml
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  fast_connect: true
+  reboot_timeout: 0s
+
+logger:
+  level: INFO
+
+api:
+  reboot_timeout: 0s
+
+ota:
+  platform: esphome
+
+text_sensor:
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
+    ssid:
+      name: "Connected SSID"
+    mac_address:
+      name: "MAC Address"
+
+button:
+  - platform: restart
+    name: "Restart"
+```
+
+- 不启用 `captive_portal`；WiFi 失败时电池模式直接睡，USB 模式等下次人工处理。
+- `api: reboot_timeout: 0s`：深睡设备不需要 API 重连超时重启。
+- 设备名用 `weatherstation-<room>-battery`，避免和仍在线的旧 NodeMCU 抢 mDNS；旧设备退役后可再改名。
+
+### 8.3 传感器
+
+客厅（BME280）：
+
+```yaml
+# bme280.yaml
+platform: bme280_i2c
+id: bme280_1
+address: 0x76
+update_interval: never
+temperature:
+  name: "Temperature"
+  oversampling: 16x
+  accuracy_decimals: 1
+pressure:
+  name: "Pressure"
+  oversampling: 16x
+  accuracy_decimals: 1
+humidity:
+  name: "Humidity"
+  oversampling: 16x
+  accuracy_decimals: 1
+```
+
+主卧/书房（AHT20 + BMP280）：
+
+```yaml
+# aht20.yaml
+platform: aht10
+id: aht20_1
+variant: AHT20
+address: 0x38
+update_interval: never
+temperature:
+  name: "Temperature"
+  accuracy_decimals: 1
+humidity:
+  name: "Humidity"
+  accuracy_decimals: 1
+```
+
+```yaml
+# bmp280.yaml
+platform: bmp280_i2c
+id: bmp280_1
+address: 0x76
+update_interval: never
+temperature:
+  internal: true        # 不建第二个温度实体
+  oversampling: 16x
+pressure:
+  name: "Pressure"
+  oversampling: 16x
+  accuracy_decimals: 1
+```
+
+- I2C：`sda: D1`、`scl: D2`、`frequency: 100kHz`、`scan: false`；首次 bring-up 临时改 `scan: true`，应看到 0x38 + 0x76。
+- 所有传感器 `update_interval: never`，由脚本显式 `component.update`；否则清醒窗口内会重复发布。
+- AHT20/BMP280/BME280 模块自带 I2C 上拉，载板不再加；两个 4 脚模块并联时上拉约 2–5 kΩ，100 kHz 可用。
+- 唤醒后延时 400 ms 覆盖 AHT20 首读（80 ms）+ BMP280（76 ms）/BME280（113 ms）。
+
+### 8.4 PMS5003
+
+```yaml
+# pms_control.yaml（主卧）
+uart:
+  rx_pin: D6
+  baud_rate: 9600
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: Asia/Shanghai
+    servers:
+      - ntp.aliyun.com
+
+switch:
+  - platform: gpio
+    pin: D8            # GPIO15
+    id: pms_power
+    internal: true
+    restore_mode: ALWAYS_OFF
+
+script:
+  - id: measure_pms
+    mode: single
+    then:
+      - wait_until:
+          condition:
+            wifi.connected:
+          timeout: 10s
+      - wait_until:
+          condition:
+            time.has_time:
+              id: sntp_time
+          timeout: 5s
+      - if:
+          condition:
+            lambda: |-
+              if (!id(sntp_time).now().is_valid()) return false;
+              int h = id(sntp_time).now().hour;
+              return (${night_start} < ${night_end})
+                ? (h >= ${night_start} && h < ${night_end})
+                : (h >= ${night_start} || h < ${night_end});
+          then:
+            - logger.log: "Night window: skip PMS"
+          else:
+            - switch.turn_on: pms_power
+            - delay: 30s
+            - wait_until:
+                condition:
+                  lambda: 'return id(pm_2_5_raw).has_state();'
+                timeout: 15s
+            - delay: 5s
+            - lambda: |-
+                id(pm_1_0).publish_state(id(pm_1_0_raw).state);
+                id(pm_2_5).publish_state(id(pm_2_5_raw).state);
+                id(pm_10_0).publish_state(id(pm_10_0_raw).state);
+            - switch.turn_off: pms_power
+```
+
+```yaml
+# pms5003.yaml（sensor 列表项）
+- platform: pmsx003
+  type: PMSX003
+  update_interval: 0s       # 主动连续模式；不要设 >=30s 的被动模式
+  pm_1_0:
+    id: pm_1_0_raw
+    internal: true
+    accuracy_decimals: 0
+  pm_2_5:
+    id: pm_2_5_raw
+    internal: true
+    accuracy_decimals: 0
+  pm_10_0:
+    id: pm_10_0_raw
+    internal: true
+    accuracy_decimals: 0
+- platform: template
+  id: pm_1_0
+  name: "PM1.0"
+  unit_of_measurement: "µg/m³"
+  accuracy_decimals: 0
+  state_class: measurement
+  update_interval: never
+- platform: template
+  id: pm_2_5
+  name: "PM2.5"
+  unit_of_measurement: "µg/m³"
+  accuracy_decimals: 0
+  device_class: pm25
+  state_class: measurement
+  update_interval: never
+- platform: template
+  id: pm_10_0
+  name: "PM10"
+  unit_of_measurement: "µg/m³"
+  accuracy_decimals: 0
+  device_class: pm10
+  state_class: measurement
+  update_interval: never
+```
+
+- 原始传感器 `internal` 是为了**避开预热阶段的垃圾值**；稳定后一次性 copy 到 template。
+- 30 s 预热是默认；旧 zhuwo 站 20 s 能出数据，实测稳定后缩到 20 s，60 min 间隔下每天省约 10 mAh。
+- 夜间停依赖 SNTP；每次深睡唤醒都要重新同步，最多等 5 s。同步失败时按“非夜间”处理，照常采样。
+- 不想要夜间停：把 `night_start` / `night_end` 设成相同值（如 `0` / `0`），或删掉 `time` 块和夜间判断。
+- SET/RESET 悬空；只接 VCC/GND/TX；PMS RX 不接。
+
+### 8.5 电池、USB 与深睡
+
+```yaml
+# battery.yaml
+- platform: adc
+  pin: A0
+  id: battery_voltage
+  name: "Battery Voltage"
+  update_interval: never
+  samples: 16
+  sampling_mode: avg
+  # ESP8266 ADC 固定 0-1 V，不能写 attenuation
+  filters:
+    - multiply: 5.7          # (470k + 100k) / 100k
+  on_value:
+    then:
+      - lambda: |-
+          float v = x;
+          float pct;
+          if (v >= 4.15f) pct = 100.0f;
+          else if (v >= 3.60f) pct = 20.0f + (v - 3.60f) / 0.55f * 80.0f;
+          else if (v >= 3.30f) pct = 5.0f + (v - 3.30f) / 0.30f * 15.0f;
+          else if (v >= 3.00f) pct = (v - 3.00f) / 0.30f * 5.0f;
+          else pct = 0.0f;
+          if (pct < 0.0f) pct = 0.0f;
+          if (pct > 100.0f) pct = 100.0f;
+          id(battery_percent).publish_state(pct);
+- platform: template
+  id: battery_percent
+  name: "Battery Level"
+  unit_of_measurement: "%"
+  device_class: battery
+  state_class: measurement
+  accuracy_decimals: 0
+  update_interval: never
+```
+
+```yaml
+# usb_power.yaml（气候版；主卧版在 on_release 里再多等 measure_pms）
+platform: gpio
+pin:
+  number: D5            # GPIO14
+  mode: INPUT
+id: usb_power
+name: "USB Power"
+device_class: plug
+filters:
+  - delayed_on_off: 100ms
+on_press:
+  - deep_sleep.prevent: deep_sleep_1
+  - logger.log: "USB connected: staying awake"
+on_release:
+  - delay: 500ms
+  - if:
+      condition:
+        binary_sensor.is_off: usb_power
+      then:
+        - wait_until:
+            condition:
+              not:
+                script.is_running: measure_climate
+            timeout: 60s
+        - delay: 500ms
+        - if:
+            condition:
+              binary_sensor.is_off: usb_power
+            then:
+              - deep_sleep.enter: deep_sleep_1
+```
+
+```yaml
+# power.yaml
+globals:
+  - id: boot_count
+    type: uint32_t
+    restore_value: no
+
+deep_sleep:
+  id: deep_sleep_1
+  sleep_duration: ${sleep_duration}
+  # 不要设 run_duration：prevent 生效时 begin_sleep 会忙循环
+```
+
+- `deep_sleep.enter` 会绕过 `prevent`，所以拔 USB 后要二次复查。
+- 低电（<3.50 V）且 USB 不在：跳过 PMS，睡 30 min；气候采样仍可保留（代价很小）。
+- 主卧拔 USB 时等 `measure_pms` 结束再睡，避免 PMS 半途断电。
+
+### 8.6 主卧完整示例
 
 ```yaml
 substitutions:
   devicename: weatherstation
-  location_id: livingroom
+  location_id: zhuwo
+  sleep_duration: 10min
+  climate_interval: 10min
+  pms_interval: 60min
+  pms_interval_wakes: "6"
+  night_start: "23"
+  night_end: "7"
 
-<<: !include common/base.yaml
+<<: !include common/base_battery.yaml
+<<: !include weatherstation_battery/power.yaml
+<<: !include weatherstation_battery/pms_control.yaml
 
 esphome:
-  name: ${devicename}-${location_id}
+  name: ${devicename}-${location_id}-battery
   on_boot:
     priority: -100
     then:
-      # delayed_on_off 会把初始状态压住 100 ms，先等它发布
       - delay: 250ms
       - if:
           condition:
             binary_sensor.is_on: usb_power
           then:
             - deep_sleep.prevent: deep_sleep_1
-            - logger.log: "USB power present: staying awake"
           else:
             - deep_sleep.allow: deep_sleep_1
-      # 先采样，再连 WiFi：传感器少受自热影响，14500 也少受 WiFi 压降影响
-      - component.update: aht20_1
-      - component.update: bmp280_1
       - component.update: battery_voltage
-      - delay: 400ms   # AHT20 首读约 80 ms（繁忙会重试）+ BMP280 16x 温压约 76 ms
+      - script.execute: measure_climate
+      - lambda: |-
+          uint32_t count = 0;
+          ESP.rtcUserMemoryRead(0, &count, sizeof(count));
+          if (count == 0xFFFFFFFF || count > 1000000) count = 0;
+          count++;
+          ESP.rtcUserMemoryWrite(0, &count, sizeof(count));
+          id(boot_count) = count;
+      - if:
+          condition:
+            lambda: 'return id(boot_count) == 1 || (id(boot_count) % ${pms_interval_wakes}) == 0;'
+          then:
+            - script.execute: measure_pms
       - wait_until:
           condition:
             wifi.connected:
@@ -298,16 +777,15 @@ esphome:
           condition:
             api.connected:
           timeout: 10s
+      - delay: 500ms
       - if:
           condition:
             binary_sensor.is_off: usb_power
           then:
-            - delay: 500ms    # 让 API 把状态发出去
             - if:
                 condition:
                   lambda: 'return id(battery_voltage).has_state() && id(battery_voltage).state < 3.50;'
                 then:
-                  - logger.log: "Battery low: sleeping 30 min"
                   - deep_sleep.enter:
                       id: deep_sleep_1
                       sleep_duration: 30min
@@ -320,187 +798,149 @@ esp8266:
 i2c:
   sda: D1
   scl: D2
-  scan: false          # 首次 bring-up 临时改 true：应看到 0x38（AHT20）和 0x76（BMP280）
+  scan: false
+  frequency: 100kHz
+
+script:
+  - id: measure_climate
+    mode: single
+    then:
+      - component.update: aht20_1
+      - component.update: bmp280_1
+      - delay: 400ms
 
 sensor:
-  # AHT20：温度 + 湿度；二合一模块，3.3 V 供电，固定地址 0x38
-  - platform: aht10
-    id: aht20_1
-    variant: AHT20
-    address: 0x38
-    update_interval: 60s
-    temperature:
-      name: "Temperature"
-      accuracy_decimals: 1
-    humidity:
-      name: "Humidity"
-      accuracy_decimals: 1
-
-  # BMP280：只对外暴露气压；温度仅内部诊断，避免 HA 出现第二个温度实体
-  - platform: bmp280_i2c
-    id: bmp280_1
-    address: 0x76          # SDO 接 GND 为 0x76，接 3V3 为 0x77
-    update_interval: 60s
-    temperature:
-      internal: true
-      oversampling: 16x
-    pressure:
-      name: "Pressure"
-      oversampling: 16x
-      accuracy_decimals: 1
-
-  # 电池分压：OUT+ -- 470k -- A0 -- 100k -- GND；4.2 V -> 0.737 V
-  - platform: adc
-    pin: A0
-    id: battery_voltage
-    name: "Battery Voltage"
-    update_interval: 60s
-    samples: 16
-    sampling_mode: avg
-    # ESP8266 ADC 固定 0-1 V，ESPHome 不支持在 ESP8266 上写 attenuation
-    filters:
-      - multiply: 5.7          # (470k + 100k) / 100k
-    on_value:
-      then:
-        - lambda: |-
-            float v = x;
-            float pct;
-            if (v >= 4.15f) pct = 100.0f;
-            else if (v >= 3.60f) pct = 20.0f + (v - 3.60f) / 0.55f * 80.0f;
-            else if (v >= 3.30f) pct = 5.0f + (v - 3.30f) / 0.30f * 15.0f;
-            else if (v >= 3.00f) pct = (v - 3.00f) / 0.30f * 5.0f;
-            else pct = 0.0f;
-            if (pct < 0.0f) pct = 0.0f;
-            if (pct > 100.0f) pct = 100.0f;
-            id(battery_percent).publish_state(pct);
-
-  # 电量百分比由 battery_voltage 的 on_value 驱动，自己不走轮询
-  - platform: template
-    id: battery_percent
-    name: "Battery Level"
-    unit_of_measurement: "%"
-    device_class: battery
-    state_class: measurement
-    accuracy_decimals: 0
-    update_interval: never
-
-deep_sleep:
-  id: deep_sleep_1
-  sleep_duration: 5min
-  # 不要设 run_duration：prevent 生效时 begin_sleep 会忙循环
+  - !include weatherstation_battery/sensors/battery.yaml
+  - !include weatherstation_battery/sensors/aht20.yaml
+  - !include weatherstation_battery/sensors/bmp280.yaml
+  - !include weatherstation_battery/sensors/pms5003.yaml
 
 binary_sensor:
-  # USB 5V -- 100k -- GPIO14 -- 180k -- GND；不要开内部下拉
-  - platform: gpio
-    pin:
-      number: GPIO14
-      mode: INPUT
-    id: usb_power
-    name: "USB Power"
-    device_class: plug
-    filters:
-      - delayed_on_off: 100ms
-    on_press:
-      - deep_sleep.prevent: deep_sleep_1
-      - logger.log: "USB connected: staying awake"
-    on_release:
-      - delay: 500ms
-      - if:
-          condition:
-            binary_sensor.is_off: usb_power
-          then:
-            - delay: 500ms
-            - if:
-                condition:
-                  binary_sensor.is_off: usb_power
-                then:
-                  - logger.log: "USB removed: sleeping"
-                  - deep_sleep.enter: deep_sleep_1
+  - !include weatherstation_battery/usb_power_pms.yaml
 
-# 深睡设备不需要 API 重连超时重启
-api:
-  reboot_timeout: 0s
+interval:
+  - interval: ${climate_interval}
+    then:
+      - script.execute: measure_climate
+  - interval: ${pms_interval}
+    then:
+      - script.execute: measure_pms
 ```
 
-> **换回 BME280（可选）**：若已有 BME280，删除上面两个传感器块，改用 `platform: bme280_i2c`、`id: bme280_1`、`address: 0x76`，并保留 `temperature`/`pressure`/`humidity` 三个命名实体；同时把 `on_boot` 里的两次 `component.update` 合并为 `component.update: bme280_1`。6 脚 BME280 模块需 CSB 接 3V3、SDO 接 GND，BOM 相应换回 GY-BME280/CJMCU-280。
+### 8.7 客厅/书房差异
 
-### 行为说明
+| 项 | 客厅 | 书房 |
+|---|---|---|
+| 传感器文件 | `bme280.yaml` | `aht20.yaml` + `bmp280.yaml` |
+| `measure_climate` | `component.update: bme280_1` + 400ms | `component.update: aht20_1` + `component.update: bmp280_1` + 400ms |
+| `sleep_duration` | 5min | 15min |
+| `climate_interval` | 5min | 15min |
+| PMS 文件/脚本 | 不包含 | 不包含 |
+| USB 检测 | `usb_power.yaml` | `usb_power.yaml` |
+| `on_boot` | 去掉 PMS 块和夜间判断 | 同左 |
+| `interval` | 只保留气候 | 只保留气候 |
 
-- 不再有 MQTT / Domoticz；温湿压、电池电压/电量、USB 状态都通过 HA API 出现。
-- 温度/湿度来自 AHT20，气压来自 BMP280；BMP280 温度只做内部诊断，HA 中只有一个 Temperature 实体。
-- 不设 `run_duration`；靠 `wait_until` 超时 + 显式 `deep_sleep.enter`。
-- `deep_sleep.enter` 会绕过 `prevent`，所以 `on_release` 两次复查 USB。
-- 电池低于 3.50 V 改 30 分钟醒一次；插 USB 后下一次唤醒保持在线。
-- 纯 API 无 retain：HA 10 s 内没连上，本次数据会丢；不能接受就加 MQTT retained。
-- 旧 Domoticz 版本留在 git 历史；其他房间配置不动。
+### 8.8 行为说明
+
+- 电池模式：每次唤醒采样 → 连 WiFi/API → 发布 → 睡；主卧第 1 次/每 6 次唤醒多采一次 PMS。
+- USB 模式：`deep_sleep.prevent` 生效，设备常在线；`interval` 重复采样；主卧 PMS 夜间同样跳过。
+- 纯 API 无 retain：HA 10 s 内没连上，本次数据会丢；不能接受就再加 MQTT retained（会增加复杂度和功耗）。
+- 深睡时 HA 会把设备标为不可用，这是预期行为；醒来后实体更新。
+- 旧 NodeMCU 的 Domoticz/MQTT 配置保留到新板验证完成；之后删除旧设备条目。
 
 ---
 
-## 8. PCB 设计流程（EasyEDA Pro / easyeda-agent）
+## 9. 外壳
+
+三台**共用一种外壳**，外形按主卧（2×18650 + PMS + 载板）设计；客厅/书房用内部隔件、占位板和电池仓垫块适配。
+
+- **主卧**：2×18650 电池仓 + 载板 + PMS 腔；PMS 有独立进出风口，不能闷在密封腔里；载板/充电/电池在另一腔，避免充电热和灰尘进入光学腔。
+- **客厅**：同一外壳，装 1×18650 + 载板；PMS 腔空置，用占位板封住风道或保留通风。
+- **书房**：同一外壳，1×14500 + 垫块填满 18650 仓；载板同一位置。
+- **传感器腔**：AHT20/BMP280/BME280 经排线放到独立通风腔，位置远离 PMS 出风、TP4056、升压电感和 ESP-12F 天线；外壳开百叶窗/透气膜；AHT20 不能完全密封。
+- **USB-C 开孔**：由 U2 上 Type-C 座位置反推；模块 LED 可见。
+- **按键/烧录孔**：RST、GPIO0、UART 排针可访问。
+- **天线**：ESP-12F 天线朝向壳体非金属面，不要对电池或金属件；PMS 风扇/升压电感远离天线。
+- **充电热**：主卧 1 A 充电时 TP4056 会热，传感器腔与充电腔隔开；充电时温度读数会有偏差，属预期。
+- **尺寸**：载板 80×60、2×18650 约 38×65×19、PMS 约 50×38×21，壳体大致 120×85×40，实测后定；外壳 CAD 在尺寸测完后单独做。
+
+---
+
+## 10. PCB 设计流程（EasyEDA Pro / easyeda-agent）
 
 用 `easyeda-agent` skill 操作嘉立创 EDA 专业版，按 skill 的验证流程执行：
 
 1. `easyeda health` 确认内置浏览器、工程、文档可用；先做快照。
-2. 新建工程/文档（如 `weatherstation-battery-carrier`），不要改现有 BL0906 工程。
-3. **原理图**：把 4 个模块做成带真实引脚/焊盘的器件或连接器符号；画负载共享、分压、USB 检测、GPIO16–RST、可选 USB 唤醒、ESP-12F 支持电路；标网络名、NC、电源域。
-4. 核对每个模块的引脚顺序与实测一致；回读连接关系并让用户确认原理图。
-5. **PCB 布局**：按机械尺寸放模块；先保证 Type-C 出板边、ESP-12F 天线净空、AHT20+BMP280 模块远热源且在通风区；放安装孔、测试点、丝印。按 skill 要求展示最新布局并**取得用户确认后再整板布线**。
-6. 布线、铺铜、DRC；修复后重新自检（连续两轮，含保存重载和新回读）。
-7. 保存 → 重载 → 回读/渲染；导出 Gerber、BOM、坐标文件给嘉立创。
-8. 交付原理图 PDF/图片、PCB 正反面、Gerber/BOM 和未覆盖项。
+2. 在现有 `室内天气站` 工程上改，不改 BL0906 工程。
+3. **原理图**：P1/P2 保持主体；新增 P3（PMS5003）：
+   - U6 5V 升压模块、J3 8P 接口、Q4 AO3401、Q5 2N3904、栅极 100k、基极 10k、100k 下拉、输入 100 µF、输出 470 µF + 100 nF；
+   - 网络：`VSYS`、`5V_PMS`、`GND`、`GPIO15`、`D6`；
+   - P1 增加 J4/F2（第二电池），与 J1/F1 并联到 `BAT+`/`BAT-`；
+   - GPIO15 复用现有 boot strap 10k 下拉，加 10k 到 Q5 基极；
+   - 回读连接关系并让用户确认。
+4. **PCB 布局**：先画板框 + 4×M2.5；放模块；保证 Type-C 出板边、ESP-12F 天线净空、PMS 8P 座在板边、升压环路小、AHT20 引线远离热源；按 skill 要求展示布局并**取得用户确认后再整板布线**。
+5. 布线、铺铜、DRC；修复后连续两轮自检（含保存重载和新回读）。
+6. 保存 → 重载 → 回读/渲染；导出 Gerber、BOM、坐标文件。
+7. 交付原理图 PDF/图片、PCB 正反面、Gerber/BOM 和未覆盖项。
 
 ---
 
-## 9. 实施顺序
+## 11. 实施顺序
 
-1. 买/确认模块，逐脚测量并记录尺寸、引脚、连接器方向；确认 AHT20 / BMP280 模块（或二合一模块）的 16×16 mm 外形与 4P 端子/焊盘，并用万用表核对线序——逐项清单见第 6.1.1 节。
-2. 写并编译固件配置（与 PCB 并行）。
-3. EasyEDA 原理图 → 用户确认 → PCB 布局 → 用户确认 → 布线/DRC → 导出。
-4. 打板、焊接模块和分立件；先不接电芯，用限流电源测 3V3/Vsys/充电/切换。
-5. 接保护后的电芯，测充电电流、充满截止、拔 USB 无倒灌、深睡电流。
-6. UART 首次烧录（GPIO0 拉低）；之后 USB 在线时 OTA。
-7. 新配置只对改造后的板子有效；旧 NodeMCU 上 A0/GPIO14 是悬空/板载分压，不要直接烧新配置验证。
+1. 买/确认模块并逐项测量：AHT20×2、5V 升压、PMS 8P 线、18650×3、14500×1、电池盒、外壳；记录尺寸、引脚、连接器方向——见 7.1.1。
+2. 写并编译三份固件配置（与 PCB 并行）；先 `esphome config` 再 `compile`。
+3. EasyEDA 原理图 P1/P2/P3 → 用户确认 → PCB 布局 → 用户确认 → 布线/DRC → 导出。
+4. 打板、焊接；先不接电芯，用限流电源测 3V3/Vsys/5V_PMS/充电/切换。
+5. 先做一台气候站（书房或客厅）验证深睡、I2C、API；再做主卧（PMS）；最后客厅。
+6. 接保护后的电芯，测充电电流、充满截止、拔 USB 无倒灌、深睡电流、PMS 完全断电。
+7. UART 首次烧录（GPIO0 拉低）；之后 USB 在线时 OTA。
+8. 新配置只对改造后的板子有效；旧 NodeMCU 上 A0/GPIO14 是悬空/板载分压，不要直接烧新配置验证。
+9. 验证完成后退役旧 `weatherstation_*` 设备，按需把新设备名改回原名称。
 
 ---
 
-## 10. 验证清单
+## 12. 验证清单
 
-1. **上电前**：万用表测 B+/OUT+/Vsys/3V3/GND 无短路；确认电池极性；确认 TP4056 模块确有 DW01+8205；用万用表逐根核对 4P 线序，**VDD/GND 绝不能接反**。
+1. **上电前**：万用表测 B+/OUT+/Vsys/3V3/5V_PMS/GND 无短路；确认电池极性；确认 TP4056 模块确有 DW01+8205；逐根核对 4P/6P/8P 线序，**VDD/GND 绝不能接反**。
 2. **电源**：限流 100 mA 上电，3V3 稳定 3.3 V；插 USB 时 Vsys≈4.5–4.6 V，拔掉后≈电池电压。
-3. **切换**：插 USB 时 AO3401 栅极≈5 V、Vgs 为正、电池只充电；拔掉后栅极≈0 V、P-MOS 导通、无倒灌；示波器看插拔瞬间 3V3/RST 无复位。
-4. **充电/保护**：充电电流约 500 mA（14500 可降到 300 mA）；充满后 TP4056 截止，设备继续由 USB 供电；PTC 和 DW01 工作正常。
-5. **静态电流**：拔 USB 测电芯端，深睡 **35–50 µA**；>200 µA 查 USB 分压、GPIO 上下拉、TP4056 漏电、AHT20/BMP280 模块板载 LDO。接上二合一模块后必须复测；厂商标称休眠 0.25 µA，但整机以实测为准（见第 11 节）。
-6. **I2C 与地址**：首次 bring-up 把 `scan:` 改 `true`，应看到 **0x38（AHT20）和 0x76（BMP280）**；若 BMP280 显示 0x77 就改配置；日志无 `Communication with I2C device failed`；地址冲突、上拉过强或 4P 线接触不良都会导致读写失败。
-7. **读数**：AHT20 温度/湿度与参考表对比，湿度在 20–80% RH 合理；BMP280 气压与本地气象站对比；HA 只应出现一个 `Temperature`（AHT20），BMP280 温度不建实体；用温枪/手摸确认板热不影响读数。
-8. **ADC/USB 检测**：万用表对比 `Battery Voltage`（3.6/3.9/4.1 V）；GPIO14 插 USB≈3.2 V、拔掉≈0 V；低电分支在 3.50 V 以下进入 30 分钟睡眠。
-9. **唤醒/HA/OTA**：USB 供电时看日志：AHT20/BMP280/电池采样 → WiFi → API → `Beginning sleep`；5 分钟后再次唤醒；HA 实体正常；USB 在线时 OTA。
-10. **电池兼容性**：分别用 18650（500 mA）和 14500（300–500 mA）测充电电流和续航；**14500 必须是 3.7 V 锂离子，LiFePO4 禁用**；换电池盒后载板/固件不变。
+3. **切换**：插 USB 时 AO3401 栅极≈5 V、电池只充电；拔掉后栅极≈0 V、P-MOS 导通、无倒灌；示波器看插拔瞬间 3V3/RST 无复位。
+4. **充电/保护**：主卧/客厅约 1 A，书房约 300 mA；充满后 TP4056 截止，设备继续由 USB 供电；PTC 和 DW01 正常；**第一次充电有人值守**。
+5. **2×18650 并联**：并联前两节压差 <0.05 V；充电时两节电流大致均分；单节拔出后设备仍工作；两节都接时深睡电流无明显增加。
+6. **静态电流**：拔 USB 测电芯端，深睡 **35–50 µA**；>200 µA 查 USB 分压、GPIO 上下拉、TP4056 漏电、传感器模块板载 LDO、升压模块。
+7. **PMS 断电**：GPIO15 低/深睡时 5V_PMS≈0 V；PMS 断电时测不到回灌电流；GPIO15 上电默认低，PMS 不会在启动时转。
+8. **I2C 与地址**：`scan: true` 时看到 **0x38（AHT20）和 0x76（BMP280）**，或客厅只有 **0x76（BME280）**；日志无 I2C 错误；BMP280 若是 0x77 就改配置。
+9. **读数**：AHT20 温度/湿度与参考表对比；BMP280/BME280 气压与本地气象站对比；HA 只应出现一个 `Temperature`；用温枪/手摸确认板热不影响读数。
+10. **ADC/USB 检测**：万用表对比 `Battery Voltage`（3.6/3.9/4.1 V）；GPIO14 插 USB≈3.2 V、拔掉≈0 V；低电分支在 3.50 V 以下进入 30 分钟睡眠。
+11. **PMS 数据**：上电 30 s 后 PM1.0/2.5/10 有值；与旧 zhuwo 站或参考仪器对比；检查校验错误和丢帧；预热阶段不应把垃圾值发到 HA。
+12. **夜间停**：23:00–07:00 的 PMS 唤醒日志显示跳过，气候仍发布；07:00 后恢复；SNTP 失败时按非夜间处理。
+13. **唤醒/HA/OTA**：USB 供电时看日志：采样 → WiFi → API → `Beginning sleep`；10 min 后再次唤醒；HA 实体正常；USB 在线时 OTA。
+14. **外壳**：PMS 风扇能自由进出风；充电热不进入传感器腔；天线不被电池/金属遮挡；USB-C 可插；按钮可操作。
 
 ---
 
-## 11. 风险与注意事项
+## 13. 风险与注意事项
 
-- **ESP-12F 自身不是静态电流来源**：裸模块没有 LDO/串口芯片，深睡就是 ESP8266 的芯片级电流；若实测偏高，按本节其他条目排查，不要再找"拆 AMS1117"。
-- **ESP-12F 贴焊与返修**：裸模块直接回流在载板上，焊盘做错或模块损坏都难以单独更换；布局前确认焊盘几何，回流时天线端外伸、避免受热变形。
-- **模块引脚顺序差异**：画板前必须逐脚测量；封装错了整板报废。
-- **C2 钽电容耐压**：C2（100 µF，CASE-C 6032）挂在 VSYS，USB 供电时最高约 4.6 V。6.3 V 型号只有约 27% 余量，低于钽电容常规 ≤50% 降额；下单时换 10 V/16 V 同容值，别按 BOM 原型号直接买。
-- **天线净空/热隔离与通风**：ESP-12F 天线下方铺铜会掉 WiFi；模块/AHT20 靠近 TP4056/LDO 会测高温度、湿度偏低，且湿度需要通风，不能完全密封。
-- **二合一模块的静态电流**：厂商标称工作 23 µA、休眠 0.25 µA，但模块支持 2.0–5 V，内部很可能带 LDO；接 3.3 V 后以整机实测为准（目标仍为 35–50 µA）。若明显偏高，先查模块板载 LDO 和上拉。
-- **I2C 地址/重复温度实体**：AHT20 固定 0x38，BMP280 通常 0x76（个别批次 0x77），二者不冲突；BMP280 温度必须 `internal: true`，否则 HA 会出现两个 Temperature。
-- **AHT20 首读与上拉**：AHT20 转换约 80 ms，繁忙时驱动会重试；若 `on_boot` 等待不足或模块上拉异常，首次发布可能为空。
-- **4P 端子线序**：模块自带的端子线颜色/顺序不同批次可能不同，不能按颜色接；必须先按模块丝印、再用万用表确认 VDD 与 GND，反接会烧模块。20 cm 线在壳内固定，避免反复弯折、与 ESP-12F 天线平行走线。
-- **裸电芯**：TP4056 带保护模块是唯一保护；再加 PTC，第一次充电有人值守。
-- **14500 型号**：必须是 3.7 V 锂离子；LiFePO4 14500（3.2 V 标称）会被 4.2 V 过充。14500 容量小、内阻大，5 分钟上报只有 1.5–3 周，且电压/SOC 读数比 18650 更粗。
-- **负载共享分立件**：没有可靠的现成 3.3 V 负载共享模块，载板必须保留 AO3401/2N3906/SS34 这组小电路。
-- **P-MOS 关断余量**：必须用 PNP 驱动；只用电阻分压时 Vgs 接近 0，热态可能微导通。
-- **深睡唤醒线**：GPIO16–RST 漏接会睡死。
-- **USB 插入唤醒**：不加 NPN 复位电路，深睡中插 USB 最多 5 分钟才上线。
-- **纯 API 丢数据**：HA 10 s 内没连上，本次唤醒数据会丢。
-- **EasyEDA 依赖现场**：skill 需要打开 Web EDA、工程和文档；连接/版本异常按 skill 的环境配置处理，不擅自切换桌面版。
+- **2×18650 并联**：必须同型号/同批次/压差 <0.05 V；每节 PTC；第一次充电有人值守；弱电芯会拖累整包。
+- **PMS 5V 升压静态电流**：必须有 P-MOS 彻底断电；关断时测输入/输出电流，目标 0；廉价升压模块空载可能到 mA 级。
+- **GPIO15 boot strap**：必须保持 10k 下拉；NPN 基极电路不要在上电时把 GPIO15 拉高；布局前确认。
+- **GPIO12 boot strap**：PMS TX 经 1k 接 GPIO12，必须有 10k 下拉；PMS 在启动阶段断电，进一步保证安全。
+- **PMS 预热与噪声**：30 s 预热是能耗大头；60 min + 夜间停是卧室折中；对噪声敏感可改 2 h 或只在白天采样。
+- **夜间停依赖 SNTP**：每次唤醒重新同步，最多等 5 s；同步失败按非夜间处理；不想要就删掉 `time` 块。
+- **TP4056 发热**：1 A 充电在密闭壳里会热，可能触发热调节降流；主卧充电腔与传感器腔隔开，必要时降 500 mA。
+- **14500 容量未知**：低于 800 mAh 时 15 min 间隔续航约 3 周；LiFePO4 禁用；内阻大，WiFi 压降明显。
+- **纯 API 丢数据**：HA 10 s 内没连上，本次数据会丢；深睡时 HA 显示不可用，属预期。
+- **I2C 地址/重复温度实体**：AHT20 0x38、BMP280/BME280 0x76，不冲突；BMP280 温度必须 `internal: true`。
+- **4P/6P/8P 线序**：不同批次颜色可能不同，必须按丝印 + 万用表确认；VDD/GND 反接会烧模块。
+- **AHT20/BME280 热隔离**：靠近 TP4056/升压/PMS 会测高温度、湿度偏低；必须放在独立通风腔。
+- **ESP-12F 贴焊与返修**：裸模块直接回流，焊盘做错/模块损坏难以单独更换；布局前确认焊盘几何，天线端外伸。
+- **天线净空**：ESP-12F 天线下方铺铜会掉 WiFi；升压电感和 PMS 风扇线远离天线。
+- **裸电芯**：TP4056 保护板 + PTC 是唯一保护；第一次充电有人值守；电池盒固定、引线加 strain relief。
+- **共用外壳**：气候站会比必要尺寸大；PMS 风道在气候站空置时用占位板处理，避免异物/灰尘进入。
+- **纯 API 与 Domoticz 迁移**：旧设备退役前两边可能同时在线；新设备名加 `-battery` 避免 mDNS 冲突。
 
 ---
 
-## 12. 参考
+## 14. 参考
 
 - TP4056 负载共享/电源路径原理与开源小板：
   - <https://github.com/DoImant/TP4056-Power-Path-PCB>
@@ -511,5 +951,9 @@ api:
   - ADC: <https://esphome.io/components/sensor/adc/>
   - AHT10/AHT20: <https://esphome.io/components/sensor/aht10/>
   - BMP280: <https://esphome.io/components/sensor/bmp280/>
-  - BME280（可选换回）: <https://esphome.io/components/sensor/bme280/>
+  - BME280: <https://esphome.io/components/sensor/bme280/>
+  - PMSx003: <https://esphome.io/components/sensor/pmsx003/>
+  - time/SNTP: <https://esphome.io/components/time/sntp/>
   - API: <https://esphome.io/components/api/>
+- PMS5003 数据手册（Plantower）：5 V、工作电流 ≤100 mA、待机 ≤200 µA、UART 9600、上电约 30 s 稳定。
+- 独立 PMS 电池站的旧方案（备选/历史）：`docs/airquality-battery.md`。
