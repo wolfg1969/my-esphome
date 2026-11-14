@@ -18,5 +18,7 @@
 /.claude/*
 !/.claude/skills/
 /.easyeda/
+/.dsh/
+/.scr*/
 
 **/__pycache__/
