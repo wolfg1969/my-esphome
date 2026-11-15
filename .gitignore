@@ -22,3 +22,7 @@
 /.scr*/
 
 **/__pycache__/
+
+# EasyEDA 本地工作副本（不入库，源文件以 .epro2 归档为准）
+/hardware/室内天气站/室内天气站/
+/hardware/室内天气站/室内天气站_backup/
