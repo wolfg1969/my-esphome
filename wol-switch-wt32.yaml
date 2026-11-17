@@ -1,0 +1,30 @@
+esphome:
+  name: gaming-pc-wol-switch
+
+esp32:
+  board: wt32-eth01
+  framework: { type: esp-idf }   # 显式 esp-idf，esp_eth API 行为最可控
+
+external_components:
+  - source: { type: local, path: custom }
+
+<<: !include common/base.yaml
+
+#logger:
+#  level: DEBUG
+
+eth_wol:         # ← 自写底层组件：只驱动 PHY 发原始帧，不配网
+  mdc_pin: GPIO23
+  mdio_pin: GPIO18
+  # ↓ 关键：WT32-ETH01 的 LAN8720 nRST 接在 GPIO16。不写这行，PHY 一直被按在复位里，
+  #   MDIO 全地址都不应答（实测 0/1/auto 全部 init 失败）。加了之后驱动会自己拉高并复位 PHY。
+  power_pin: GPIO16
+  clk_mode: GPIO0_IN
+  phy_addr: auto    # 让 IDF 扫 MDIO 0–31；WT32-ETH01 的 LAN8720 实际就在 1
+  
+
+button:
+  - platform: wol_button
+    name: "turn on gaming pc"
+    target_mac_address: "9C:6B:00:9D:35:19"
+    port: 9
