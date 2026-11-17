@@ -1,5 +1,5 @@
 esphome:
-  name: gaming-pc-wol-switch
+  name: gaming-pc-wol-button
 
 esp32:
   board: wt32-eth01
