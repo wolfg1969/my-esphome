@@ -26,5 +26,5 @@ eth_wol:         # ← 自写底层组件：只驱动 PHY 发原始帧，不配�
 button:
   - platform: wol_button
     name: "turn on gaming pc"
-    target_mac_address: "9C:6B:00:9D:35:19"
+    target_mac_address: !secret gaming_pc_mac_addr
     port: 9
