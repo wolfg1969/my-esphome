@@ -1,0 +1,86 @@
+# 工作间（书房）电池版天气站
+# 硬件：ESP-12F 载板 + AHT20(0x38) + BMP280(0x76) + 1×18650
+# 电池模式：唤醒采样 → 连 WiFi/API → 发布 → 15 min 深睡；USB 插入时保持在线。
+# 首次 bring-up：i2c.scan 已临时设为 true，确认日志出现 0x38/0x76 后改回 false。
+
+substitutions:
+  devicename: weatherstation
+  location_id: gongzuojian
+  # 完整 "weatherstation-gongzuojian-battery" 是 34 字符，超过 ESPHome
+  # 31 字符主机名限制；主机名用 -batt，HA 里靠 friendly_name 显示全名。
+  device_name: weatherstation-gongzuojian-batt
+  sleep_duration: 15min
+  climate_interval: 15min
+
+<<: !include common/base_battery.yaml
+<<: !include weatherstation_battery/power.yaml
+
+esphome:
+  name: ${device_name}
+  friendly_name: "Weather Station 工作间 Battery"
+  on_boot:
+    priority: -100
+    then:
+      - delay: 250ms
+      - if:
+          condition:
+            binary_sensor.is_on: usb_power
+          then:
+            - deep_sleep.prevent: deep_sleep_1
+          else:
+            - deep_sleep.allow: deep_sleep_1
+      - script.execute: measure_climate
+      - wait_until:
+          condition:
+            wifi.connected:
+          timeout: 15s
+      - wait_until:
+          condition:
+            api.connected:
+          timeout: 10s
+      - delay: 500ms
+      - if:
+          condition:
+            binary_sensor.is_off: usb_power
+          then:
+            - if:
+                condition:
+                  lambda: 'return id(battery_voltage).has_state() && id(battery_voltage).state < 3.50;'
+                then:
+                  - deep_sleep.enter:
+                      id: deep_sleep_1
+                      sleep_duration: 30min
+                else:
+                  - deep_sleep.enter: deep_sleep_1
+
+esp8266:
+  board: nodemcuv2
+
+i2c:
+  sda: D1
+  scl: D2
+  scan: true             # 首次 bring-up 用；确认 0x38 + 0x76 后改回 false
+  frequency: 100kHz
+
+script:
+  - id: measure_climate
+    mode: single
+    then:
+      - component.update: battery_voltage
+      - component.update: aht20_1
+      - component.update: bmp280_1
+      - delay: 400ms
+
+sensor:
+  - !include weatherstation_battery/sensors/battery.yaml
+  - !include weatherstation_battery/sensors/battery_percent.yaml
+  - !include weatherstation_battery/sensors/aht20.yaml
+  - !include weatherstation_battery/sensors/bmp280.yaml
+
+binary_sensor:
+  - !include weatherstation_battery/usb_power.yaml
+
+interval:
+  - interval: ${climate_interval}
+    then:
+      - script.execute: measure_climate

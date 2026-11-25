@@ -1,0 +1,31 @@
+platform: gpio
+pin:
+  number: D5            # GPIO14；不要开内部下拉，否则会破坏 100k/180k 分压
+  mode: INPUT
+id: usb_power
+name: "USB Power"
+device_class: plug
+filters:
+  - delayed_on_off: 100ms
+on_press:
+  - deep_sleep.prevent: deep_sleep_1
+  - logger.log:
+      format: "USB connected: staying awake"
+      level: INFO
+on_release:
+  - delay: 500ms
+  - if:
+      condition:
+        binary_sensor.is_off: usb_power
+      then:
+        - wait_until:
+            condition:
+              not:
+                script.is_running: measure_climate
+            timeout: 60s
+        - delay: 500ms
+        - if:
+            condition:
+              binary_sensor.is_off: usb_power
+            then:
+              - deep_sleep.enter: deep_sleep_1

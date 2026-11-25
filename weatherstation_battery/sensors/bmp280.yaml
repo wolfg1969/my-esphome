@@ -1,0 +1,12 @@
+platform: bmp280_i2c
+id: bmp280_1
+address: 0x76
+update_interval: never
+temperature:
+  name: "Temperature"
+  internal: true
+  oversampling: 16x
+pressure:
+  name: "Pressure"
+  oversampling: 16x
+  accuracy_decimals: 1

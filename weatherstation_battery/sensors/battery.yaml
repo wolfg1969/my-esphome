@@ -1,0 +1,24 @@
+platform: adc
+pin: A0
+id: battery_voltage
+name: "Battery Voltage"
+update_interval: never
+samples: 16
+sampling_mode: avg
+# ESP8266 ADC 固定 0-1 V，不能写 attenuation。
+# 分压 470k/100k：(470 + 100) / 100 = 5.7
+filters:
+  - multiply: 5.7
+on_value:
+  then:
+    - lambda: |-
+        float v = x;
+        float pct;
+        if (v >= 4.15f) pct = 100.0f;
+        else if (v >= 3.60f) pct = 20.0f + (v - 3.60f) / 0.55f * 80.0f;
+        else if (v >= 3.30f) pct = 5.0f + (v - 3.30f) / 0.30f * 15.0f;
+        else if (v >= 3.00f) pct = (v - 3.00f) / 0.30f * 5.0f;
+        else pct = 0.0f;
+        if (pct < 0.0f) pct = 0.0f;
+        if (pct > 100.0f) pct = 100.0f;
+        id(battery_percent).publish_state(pct);

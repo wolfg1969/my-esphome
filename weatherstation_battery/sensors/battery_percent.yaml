@@ -1,0 +1,8 @@
+platform: template
+id: battery_percent
+name: "Battery Level"
+unit_of_measurement: "%"
+device_class: battery
+state_class: measurement
+accuracy_decimals: 0
+update_interval: never

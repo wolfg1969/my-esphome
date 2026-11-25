@@ -1,9 +1,9 @@
 # 三台锂电池天气站设计（共用载板）
 
-> 状态：**设计文档，未实施**。  
+> 状态：**工作间载板已焊接；工作间固件已实现并编译通过（2026-11-25）**，客厅/主卧固件待写。  
 > 2026-11-07 按“三台机队 + 一块共用载板 + 主卧集成 PMS5003”重写；旧的单机方案在 git 历史里。  
 > 现有 `weatherstation_*.yaml`（NodeMCU + MQTT/Domoticz）保持原样，等新板验证完成后再退役。  
-> 本文中的固件 YAML、模块清单和 PCB 方案尚未写入工程、尚未编译、尚未打板。
+> PCB 已打板；固件按 §8 落地，工作间配置见 `weatherstation_gongzuojian_battery.yaml`。
 
 ---
 
@@ -152,9 +152,9 @@ Vsys ── AO3401（PMS 5V 开关）── 5V 升压模块 ── 5V_PMS ──
 ### 3.3 PMS 段
 
 ```
-Vsys ── 100 µF ── U6 Vin
+Vsys ── 100 µF（C12 钽）── U6 Vin
 GND  ── U6 GND
-U6 5V ── 5V_PMS ── 470 µF + 100 nF ── PMS5003 VCC
+U6 5V ── 5V_PMS ── 470 µF（C13 电解）+ 100 nF（C14）── PMS5003 VCC
 GPIO15 ── U6 En            （GPIO15 已有 boot strap 10k 下拉，深睡=关）
 ```
 
@@ -162,7 +162,7 @@ GPIO15 ── U6 En            （GPIO15 已有 boot strap 10k 下拉，深睡=�
 - GPIO15 高（3.3 V）= 使能，输出 5 V；GPIO15 低/高阻（深睡、上电复位）= 关断，TPS61023 关断电流 µA 级，模块自身不耗电，**不需要再串 P-MOS**。
 - 省掉的元件：AO3401、2N3904、栅极 100k、基极 10k —— P3 只剩 U6 排针 + J3 + 3 个电容。
 - 兜底：到货先量「En 接 GND 时的输入电流」。若 >5 µA（EN 内部有上拉、关不彻底），再在原理图里补上 AO3401（**断输入端**）+ 2N3904 那一套，反正布局前才需要定。
-- 5V 输出 470 µF 靠近 PMS 接口；升压输入 100 µF 抑制启动冲击。
+- 5V 输出 470 µF（C13）靠近 PMS 接口；升压输入 100 µF（C12）抑制启动冲击。
 - PMS 只接 VCC/GND/TX；RX、SET、RESET 悬空。**不要**在 5 V 断电时把 SET/RESET 接到常开的 3.3 V。
 - PMS TX 是 3.3 V 逻辑，1k 串联限制断电回灌；D6 加 10k 下拉（GPIO12 是 boot strap）。
 - 备件：原来那块 **MT3608（无 EN、电位器可调）** 不用了，留作备用；若要用它，必须加回 P-MOS 断输入（空载 1–3 mA 会把 110–180 天寿命拉到约 65 天）。
@@ -197,7 +197,7 @@ GPIO15 ── U6 En            （GPIO15 已有 boot strap 10k 下拉，深睡=�
 | 电池连接器 | JST-PH 2P | 4 | 3 台各 1，主卧第二节约 1 |
 | 18650 电池盒 | 单节，外形 **75.6 × 20.9 × 19.7 mm**（实测），外接引线 | 4 个 | 主卧 2 个、客厅 1 个、书房 1 个 |
 | 电阻 | 10k、100k、470k、180k、470 Ω、1.2k（备 2.4k）、4.7k（I2C 上拉备用，空贴） | 按 BOM | 1.2k=RPROG 1 A；2.4k=500 mA（降流备用）；4.7k 只在模块无上拉时焊 |
-| 电容 | 100 nF（0805 X7R 50 V）、10 µF、100 µF、470 µF、100 µF（PMS 输入） | 按 BOM | 见 4.2 |
+| 电容 | 100 nF（0805 X7R 50 V）、10 µF 0805 X5R（25 V+）、100 µF CASE-C 钽（10 V+）、470 µF φ8 电解（16 V+） | 按 BOM | 见 4.2；本版实装 C2/C12 10 V、C3/C13 16 V、C1 25 V，均满足降额 |
 | 编程排针 | 1×6 2.54 mm（TX/RX/GND/3V3/GPIO0/RST） | 3 | 首次 UART 烧录 |
 | 按键 | RST / GPIO0 贴片轻触 | 6 | 裸模块没有按键 |
 | M2.5 铜柱/螺丝 | 4/台 | 12 | 安装孔 |
@@ -211,10 +211,12 @@ GPIO15 ── U6 En            （GPIO15 已有 boot strap 10k 下拉，深睡=�
 
 ### 4.2 电容材质与耐压
 
-- **C1 = 10 µF**：0805 X5R 陶瓷（MLCC），不是电解；50 V。
-- **C2 = 100 µF**：CASE-C 6032 钽电容，挂在 VSYS；USB 插入时最高约 4.6 V，**下单换 10 V 或 16 V**（6.3 V 只剩约 27% 余量）。
-- **C3 = 470 µF**：φ8 贴片铝电解，脚距 9.3 mm，靠近 ESP-12F；高度决定整板厚度。
-- PMS 输入 100 µF、输出 470 µF：按实际升压模块选型；输出电容靠近 8P 座。
+- **C1 = 10 µF**：0805 X5R 陶瓷（MLCC）；手头 **FH `0805X106K250NT`（10 µF ±10% 25 V X5R，LCSC C40894）可用**（VSYS 最高约 5 V，使用率 20%，不必等 50 V）。HT7833 输入储能/去耦；X5R 在 5 V 下有效容量会掉一半左右，但 C2 100 µF 和 C4 100 nF 兜底，够用。
+- **C2 = 100 µF**：CASE-C 6032 钽电容，挂在 VSYS；USB 插入时最高约 4.6–5.0 V。**手头 10 V 可用**（≤50% 降额，正好满足钽电容 50% 规则）；16 V 更稳，下次备料优先。
+- **C3 = 470 µF / 16 V**：φ8 贴片铝电解，脚距 9.1/9.3 mm 均可（焊盘外缘留有余量），3.3 V 轨上 16 V 足够；高度约 10.2 mm，仍是整板最高件。
+- **C12 = 100 µF**：CASE-C 6032 钽电容，P3 的 VSYS 输入（仅主卧装配）；与 C2 相同，**手头 10 V 可用**。
+- **C13 = 470 µF / 16 V**：φ8 贴片铝电解，P3 的 5V_PMS 输出；5 V 轨上 16 V 比原 BOM 的 10 V 余量更大；C14 = 100 nF 0805 X7R 50 V。
+- **本版按手头器件装配**：C2/C12 **10 V**、C3/C13 **16 V**、C1 **25 V**，全部满足降额。PCB BOM 仍写 C2/C12 `TAJC107K006RNJ`（6.3 V）、C3 25 V、C13 10 V——下一版在 LCEDA 里改成与实物一致（10 V/16 V/16 V/25 V）。
 - 100 nF 全部 0805 X7R 50 V。
 
 ---
@@ -324,7 +326,7 @@ USB-C 5V (TP4056 IN+) ──┬── SS34 ── Vsys ── HT7833 ── 3V3 
 | 网络 | 连接 |
 |---|---|
 | `USB_5V` | TP4056 IN+、SS34 阳极、2N3906 E、USB 检测 100k、10k 泄放、可选唤醒 100 nF |
-| `VSYS` | SS34 阴极、AO3401 S、HT7833 IN、PMS 开关 P-MOS S、10 µF + 100 µF |
+| `VSYS` | SS34 阴极、AO3401 S、HT7833 IN、PMS 开关 P-MOS S、C1 10 µF + C2 100 µF + C12 100 µF（P3） |
 | `3V3` | HT7833 OUT、ESP-12F 3V3、传感器 VDD、470 µF + 100 nF |
 | `5V_PMS` | 升压 OUT、470 µF、PMS VCC、100 nF |
 | `BAT+` | J1/F1 → TP4056 B+ |
@@ -375,10 +377,10 @@ USB-C 5V (TP4056 IN+) ──┬── SS34 ── Vsys ── HT7833 ── 3V3 
 | F1 | 1812L200/8GR PTC | 1812 | 串在 J1 与 BAT+ 之间 | 与座子距离、焊盘 |
 | SW1/SW2 | 3.9×3×2 mm 立贴轻触 | SW-SMD_L3.9-W3.0-P4.45 | SW1: 1=RST, 2=GND；SW2: 1=GPIO0, 2=GND | 侧按操作面朝向、外壳开孔位置 |
 | U1 | 裸 ESP-12F 模块（直接贴焊） | WIFIM-SMD_ESP-12F | 半孔焊盘：RST/EN/GPIO0/2/4/5/12/13/14/15/16/TX/RX/VCC(3V3)/GND；对端 6 个 flash 脚（SCLK/MOSI/MISO/CS0/GPIO9/GPIO10）**不接、不铺铜** | 已实测：外形 24×16 mm（含半孔）、22 个半孔、**2.0 mm 间距**、焊盘约 1.0×2.0 mm、半孔 ⌀0.8–1.0；**天线在那条 16 mm 短边、与 TXD0/RST 同一端**（RF 端），天线区深约 6 mm，屏蔽罩朝上；**厚度 3.0 mm（已实测）**。焊盘长度决定悬出板边的距离 |
-| C3 | 470 µF 贴片铝电解（φ8，脚距 9.3 mm） | CAP-SMD_BD8.0… | — | 高度（限制整板厚度） |
+| C3 | 470 µF/16 V 贴片铝电解（φ8，脚距 9.1/9.3 mm 均可） | CAP-SMD_BD8.0… | — | 高度（限制整板厚度） |
 
 - ESP-12F 模块（2026-11-13 实测）：外形 24×16 mm、22 个半孔、2.0 mm 间距、焊盘约 1.0×2.0 mm、半孔 ⌀0.8–1.0；丝印引脚名与标准 ESP-12F 一致（一侧 TXD0/RXD0/GPIO5/GPIO4/GPIO0/GPIO2/GPIO15/GND，另一侧 RST/ADC/EN/GPIO16/GPIO14/GPIO12/GPIO13/VCC）；**天线端与 TXD0/RST 同端**，天线区深约 6 mm；对端 6 个 flash 脚不接。厚度 3.0 mm（已实测）。
-- 电容材质：C1 10 µF 0805 X5R MLCC（50 V）；C2 100 µF CASE-C 6032 钽电容（下单换 10 V 以上）；C3 470 µF φ8 贴片铝电解；三种封装互不通用。
+- 电容材质：C1 10 µF 0805 X5R/X7R MLCC（25 V 可用，50 V 更稳）；C2/C12 100 µF CASE-C 6032 钽电容（10 V 满足 50% 降额，16 V 更稳）；C3 470 µF/16 V 与 C13 470 µF/16 V φ8 贴片铝电解；0805 / CASE-C / φ8 三种封装互不通用。
 - AHT20 模块（2026-11-13 实测）：11×15 mm、单排 4 孔 2.54、⌀1.0 孔 / ⌀1.8 焊盘、方焊盘 = 1 = VIN；丝印 VIN GND SCL SDA；板载 472（4.7 k）排阻、662K（XC6206 3.3 V LDO）、一颗 6 脚芯片和 103；AHT20 芯片面朝上、带一个 ⌀2.2 左右的安装孔。**上电实测 SDA/SCL 空闲均 ≈3.3 V → 自带 4.7 k 上拉确认**；带针总高约 10 mm。
 - BMP280 模块（2026-11-13 实测）：14.8 × 11.7 mm、**6 脚 2.54**、带针高 11.1 mm；丝印 `VCC GND SCL SDA CSE SDC`（`CSE`≈CSB、`SDC`≈SDO，顺序与常见 GY-BMP280 的 `VCC GND SCL SDA CSB SDO` 一致，第 5 脚 CSB、第 6 脚 SDO）。载板 U5 改 1×6，`CSB`→3V3、`SDO`→GND 各留一个 0 Ω 跳线位（**默认空贴**：模块在实际使用中 CSB/SDO 悬空即为 I2C + 0x76，说明板载已有上拉/下拉，别并联重复）。BME280 模块待实测（通常 0x76）。
 - PMS5003：核对 8P 线序、连接器规格、VCC/GND/TX 位置、线长和弯折方向；线和端子逐根用万用表确认，不按颜色。
@@ -422,7 +424,7 @@ USB-C 5V (TP4056 IN+) ──┬── SS34 ── Vsys ── HT7833 ── 3V3 
 
 ---
 
-## 8. 固件方案（待实施，尚未写入工程）
+## 8. 固件方案（工作间已实现，2026-11-25）
 
 新配置**自包含电池逻辑**，不再使用 `weatherstation/base.yaml`、旧房间软链接和 MQTT/Domoticz。WiFi/API 用新的 `common/base_battery.yaml`，不直接复用 `common/base.yaml`（后者带 `captive_portal`，电池节点 WiFi 失败时会开 AP 持续耗电）。
 
@@ -433,7 +435,8 @@ common/base_battery.yaml                 # WiFi/API/OTA/logger/restart，无 cap
 weatherstation_battery/
   power.yaml                             # deep_sleep、globals、battery、USB 检测、USB 唤醒
   sensors/
-    battery.yaml                         # A0 + 电量 template
+    battery.yaml                         # A0 电池电压
+    battery_percent.yaml                 # 电量 template（`- !include` 每个文件必须是 mapping，所以拆开）
     aht20.yaml                           # AHT20 0x38
     bmp280.yaml                          # BMP280 0x76，温度 internal
     bme280.yaml                          # 客厅 BME280 0x76
@@ -483,6 +486,7 @@ button:
 - 不启用 `captive_portal`；WiFi 失败时电池模式直接睡，USB 模式等下次人工处理。
 - `api: reboot_timeout: 0s`：深睡设备不需要 API 重连超时重启。
 - 设备名用 `weatherstation-<room>-battery`，避免和仍在线的旧 NodeMCU 抢 mDNS；旧设备退役后可再改名。
+- **ESPHome 主机名上限 31 字符**：`weatherstation-gongzuojian-battery`（34）和 `weatherstation-livingroom-battery`（33）都超限。实际主机名用 `weatherstation-gongzuojian-batt`（31）/`weatherstation-livingroom-batt`（30），HA 里用 `friendly_name` 显示全名。
 
 ### 8.3 传感器
 
@@ -657,7 +661,7 @@ script:
 ### 8.5 电池、USB 与深睡
 
 ```yaml
-# battery.yaml
+# battery.yaml（电压）
 - platform: adc
   pin: A0
   id: battery_voltage
@@ -681,6 +685,8 @@ script:
           if (pct < 0.0f) pct = 0.0f;
           if (pct > 100.0f) pct = 100.0f;
           id(battery_percent).publish_state(pct);
+
+# battery_percent.yaml（电量 template）
 - platform: template
   id: battery_percent
   name: "Battery Level"
@@ -690,6 +696,8 @@ script:
   accuracy_decimals: 0
   update_interval: never
 ```
+
+实际工程里拆成 `battery.yaml` 和 `battery_percent.yaml` 两个文件：ESPHome 的 `- !include` 要求每个文件本身是 mapping，不能直接放一个两元素的 list。
 
 ```yaml
 # usb_power.yaml（气候版；主卧版在 on_release 里再多等 measure_pms）
@@ -771,7 +779,6 @@ esphome:
             - deep_sleep.prevent: deep_sleep_1
           else:
             - deep_sleep.allow: deep_sleep_1
-      - component.update: battery_voltage
       - script.execute: measure_climate
       - lambda: |-
           uint32_t count = 0;
@@ -821,12 +828,14 @@ script:
   - id: measure_climate
     mode: single
     then:
+      - component.update: battery_voltage
       - component.update: aht20_1
       - component.update: bmp280_1
       - delay: 400ms
 
 sensor:
   - !include weatherstation_battery/sensors/battery.yaml
+  - !include weatherstation_battery/sensors/battery_percent.yaml
   - !include weatherstation_battery/sensors/aht20.yaml
   - !include weatherstation_battery/sensors/bmp280.yaml
   - !include weatherstation_battery/sensors/pms5003.yaml
@@ -924,7 +933,7 @@ interval:
 
 页面：P1 `3057e3c78bd64f54`、P2 `d2f8d136c9611719`、**P3 `6e8019260573320a`（新增）**。
 
-**P3（PMS 电源，仅主卧装配）** 器件：U6 1×4P、C12 100 µF（输入）、C13 470 µF + C14 100 nF（输出）、R16 1k（D6 串联）、R17 10k（D6 下拉）、J3 1×8P。网表（逐 pin 回读）：
+**P3（PMS 电源，仅主卧装配）** 器件：U6 1×4P、C12 100 µF 钽（输入）、C13 470 µF 电解 + C14 100 nF（输出）、R16 1k（D6 串联）、R17 10k（D6 下拉）、J3 1×8P。网表（逐 pin 回读）：
 
 | 网络 | 成员 |
 |---|---|
@@ -950,16 +959,31 @@ P2 网表：`3V3{C10.1,C5.1,J2.4,R18.2,U4.1,U5.1}`、`GND{C10.2,C5.2,C7.2,J2.3,Q
 工程：`室内天气站`，PCB 文档 `9419c49d92faf3fd`（PCB1），绑定 Schematic1 `8cb1910d82685183`。
 
 - 板框 **80 × 60 mm、R3**，4 × Φ2.7 安装孔（距边 3.4 mm）；器件 **48 个 + 3 个 Mark 点**，全部在正面；
-- **布线完成**：**216 段**（顶层 157 / 底层 59）、**40 个过孔**、总长 **938 mm**；线宽 1.02 mm ×29（电池/充电/VSYS/USB）、0.63 mm ×30（3V3/5V_PMS）、0.25 mm ×157（信号）；
+- **布线完成**：**216 段**（顶层 157 / 底层 59）、**40 个过孔**、总长 **938 mm**；线宽 1.02 mm ×29（电池/充电/VSYS/USB）、0.63 mm ×30（3V3/5V_PMS）、0.25 mm ×157（信号，`OUT+` 例外，见下）；
 - **`pcb drc` passed = true**（0 违规）；`pcb check` **ERROR=0 / WARN=14**；
 - 剩余 14 条全部为可接受项：
-  - `decap-too-far` 6 —— C1/C2/C12 是 100 µF 钽、C3 是 470 µF 电解，只承担储能，高频去耦由 C4（距 U3.3 **2.45 mm**）与 C14（距 U6.3 **3.05 mm**）承担；C5 2.9 / C10 2.8 mm 喂的是 AHT20/BMP280 的 µA 级电流，且两颗地焊盘都在连续 GND 铺铜内。现有封装下 3.7/3.9 mm 已是物理极限（C1 往右 0.74 mm 顶到 U3 本体、C12 往左 0.68 mm 进 U6 排针 courtyard）；
+  - `decap-too-far` 6 —— C2/C12 是 100 µF 钽、C3/C13 是 470 µF 电解，主要承担储能；C1 是 10 µF 0805 MLCC，U3 输入的高频去耦由 C4（距 U3.3 **2.45 mm**）承担，C14（距 U6.3 **3.05 mm**）承担 U6 输出；C5 2.9 / C10 2.8 mm 喂的是 AHT20/BMP280 的 µA 级电流，且两颗地焊盘都在连续 GND 铺铜内。现有封装下 3.7/3.9 mm 已是物理极限（C1 往右 0.74 mm 顶到 U3 本体、C12 往左 0.68 mm 进 U6 排针 courtyard）；
   - `parallel-coupling` 5 —— BAT+/BAT− 是同一束直流；RX/TX 只有 9600 波特；SCL/SDA 只有 100 kHz，3W 规则不适用；
   - `power-not-poured` 2 —— 3V3 / VSYS 未铺铜，两层板已被 GND 占满，再铺会与地抢缝；
   - `acute-angle` 1 —— (44.96, 22.99) 是 45° 斜切拐角，内角实际 135°，工具判据误报；
 - **禁布区**：模块位（x 0…29.3 / y 8…25.5，no-components）、天线 no-pours（x 69.6…80 / y 3.8…16.5）、ESP flash 禁铺（x 47.6…50 / y 6.2…17.5，U1 底部 6 个测试盘下方）、天线 no-wires（x 65.3…73.4 / y 3.4…20.1）；
 - **3V3 绕天线问题已修复（2026-11-15，由用户改线）**：原底层沿板右缘绕行、距 ESP-12F 模块边缘仅 1.03 mm、且 12.7 mm 落在天线 no-pours 区内的 0.25 mm 干线已删除。现 3V3 自 J2.4 沿 y=22.99 进 x=44.96 竖线，再经 y=36.7 走到 x=72.5 后上到 y=42.2 供给 U5/R18/C10 —— 天线禁布区内**任何网络 0 段走线**；
 - **丝印**：14 条自由文本（顶 7 + 底 7 镜像：`BAT`/`UART`/`PMS5003`/`TP4056`/`AHT20`/`BMP280`/`5V BOOST`）+ J2/U2 引脚名（`3V3`/`GND`/`TX`/`RX`、`IN+`/`IN−`/`BAT+`/`BAT−`/`OUT+`/`OUT−`）+ `RESET`/`BOOT`；已核对 0 压盘、0 压孔、正反面各自 0 重叠，位号全部转正（silkFlipped 0）；
+- **`OUT+` 线宽复核（2026-11-21，已打板，不重打）**：`OUT+` 全网 10 段均为 **0.25 mm**，但要拆开看：
+  - `U2.5(OUT+) → Q1.3` 功率段约 **7.1 mm**，只承载电池放电电流（ESP 发射峰值约 0.3 A + PMS 升压输入约 0.2 A + 传感器，合计约 0.5–0.6 A）；0.25 mm/1 oz 外层按 IPC-2221 约 **0.9 A @ 10 °C** 温升，该段电阻约 14 mΩ，0.6 A 时压降约 8 mV、功耗约 5 mW，Q1 自身 `Rds(on)` 压降（25–30 mV）更大；
+  - `Q1.3 → R12.1` 的 **43 mm** 长段是 A0 电池电压采样支路，电流仅 `4.2 V / 570 kΩ ≈ 7.4 µA`，不是功率路径；
+  - **1 A 充电电流不经过 OUT+→Q1**：插 USB 时 Q1 关断，充电走 `BAT_RAW → F1 → BAT+ → U2.3`，这几条均为 **1.0 mm**；
+  - 结论：本版可用，**不重新打板**；下一版把 `OUT+` 归入 0.63/1.0 mm 电源类即可，与其他修订一起做。
+- **`USB_5V` 分支线宽复核（2026-11-21）**：主功率段 `U2.1 → D1.2` 为 **1.0 mm**（6 段，约 8.4 mm），插 USB 时承载系统负载（ESP 峰值约 0.3 A + PMS 升压输入约 0.2 A）；`R9/Q2` 分支与 33 mm 的 USB 检测/唤醒分支为 **0.25 mm**，稳态电流 <1 mA（R9 约 50 µA + Q2 基极约 0.43 mA + R10/R11 约 18 µA），0.25 mm/1 oz 外层约 0.9 A @ 10 °C，**无需加粗**。
+- **`R9` 取值（2026-11-21 定）**：原理图/PCB BOM 中 R9 为 **100k**（C149504），与 §6.1/§6.4 写的“10k 泄放”不一致。**本版按 10k 装配**（0805，和 R1–R6 同料）：
+  - R9 决定拔 USB 后 `USB_5V` 的放电速度，进而决定 Q2 关断、Q1 导通的切换时间；按 TP4056 模块输入约 10 µF 估算，`USB_5V` 从 5 V 放到约 3.6 V（Q1 开始导通）时，R9=10k 约 **18 ms**，R9=100k 约 **35 ms**。Q2 的 E-B 经 R6=10k 本身也提供约 10k 泄放，R9=10k 时有效泄放约 5k。若 Q2 改用 AO3401A P-MOS，则没有 E-B 基极电流，R9=10k 时有效泄放约 10k，切换时间约 **32 ms**；建议 R9 改 4.7k（约 16 ms）或 1k（约 4 ms）。
+  - 10k 只在插 USB 时多耗约 0.5 mA，不影响电池续航；若 10k 实测拔 USB 仍复位，再降到 4.7k（约 11 ms）/1k（约 3 ms）。
+  - 下一版在 LCEDA 里把 R9 的原理图值与 BOM 改成 10k；本版不改 PCB 快照，按 10k 装。
+- **手头电容耐压复核（2026-11-22）**：本版按 **C2/C12 10 V、C3/C13 16 V、C1 25 V** 装配，全部可用：
+  - C2/C12 钽：VSYS 最高约 5 V（USB 5.25 V 减 SS34 压降），10 V 使用率 ≤50%，满足钽电容 50% 降额；6.3 V 才是不能用的那档。
+  - C3/C13 铝电解：3.3 V / 5 V 轨上 16 V 使用率 21% / 31%，余量充足；φ8 脚距 9.1/9.3 mm 都在焊盘范围内，注意实物是 φ8 而不是 φ10。
+  - C1 MLCC：实装 FH `0805X106K250NT` = 10 µF 25 V **X5R** 0805（LCSC C40894）；VSYS 5 V 对 25 V 使用率 20%，足够。5 V 偏压下有效容量约剩一半，C2 100 µF + C4 100 nF 兜底。
+- **Q2/Q3 极性（2026-11-22）**：Q2 是 **MMBT3906 PNP**（SOT-23，LCSC C2931711），Q3 是 **MMBT3904 NPN**（C20526）。Q2 不能用 MMBT3904 代换：Q2 的 E 接 `USB_5V`、B 经 R6 10k 到 GND、C 接 Q1 栅极；装 NPN 后 E-B 反偏、Q2 永远关断，Q1 栅极被 100k 拉到 GND，插 USB 时 Q1 仍导通，VSYS 会倒灌电池。每板补 1 颗 MMBT3906；S8550/BC807 等标准 SOT-23 PNP 也可，但先核对 1=B/2=E/3=C。手头若有富余 **AO3401A**（SOT-23，1=G/2=S/3=D），也可装在 Q2 位：G→R6/GND、S→`USB_5V`、D→Q1 栅极，功能相同（P-MOS 高边开关），但 P-MOS 没有 E-B 基极电流，R9=10k 时 USB_5V 放电比 PNP 慢约一倍（到 3.6 V 约 32 ms vs 18 ms）；建议 R9 用 4.7k（约 16 ms），或实测 10k 拔 USB 不复位再保留。3 台板共需 3 颗 Q2，别占用 Q1 的料。
 - 尚未导出：Gerber、BOM、贴片坐标。
 
 ---

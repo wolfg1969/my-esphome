@@ -1,0 +1,5 @@
+deep_sleep:
+  id: deep_sleep_1
+  sleep_duration: ${sleep_duration}
+  # 不要设 run_duration：USB 在线时 deep_sleep.prevent 生效，
+  # 自动 run_duration 会和 prevent 打架。
