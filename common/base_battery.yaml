@@ -22,6 +22,3 @@ text_sensor:
     mac_address:
       name: "MAC Address"
 
-button:
-  - platform: restart
-    name: "Restart"

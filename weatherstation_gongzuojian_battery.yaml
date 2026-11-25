@@ -79,7 +79,13 @@ sensor:
 binary_sensor:
   - !include weatherstation_battery/usb_power.yaml
 
+button:
+  - !include common/restart_button.yaml
+
 interval:
+  # interval 首次触发在启动后 0–5 s 内随机发生；加 startup_delay 防止
+  # 深睡唤醒窗口内被重复触发一次 measure_climate。
   - interval: ${climate_interval}
+    startup_delay: ${climate_interval}
     then:
       - script.execute: measure_climate

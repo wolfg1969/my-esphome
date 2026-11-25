@@ -1,6 +1,6 @@
 # 三台锂电池天气站设计（共用载板）
 
-> 状态：**工作间载板已焊接；工作间固件已实现并编译通过（2026-11-25）**，客厅/主卧固件待写。  
+> 状态：**工作间载板已焊接；工作间/客厅固件已实现并编译通过（2026-11-25）**，主卧固件待写。  
 > 2026-11-07 按“三台机队 + 一块共用载板 + 主卧集成 PMS5003”重写；旧的单机方案在 git 历史里。  
 > 现有 `weatherstation_*.yaml`（NodeMCU + MQTT/Domoticz）保持原样，等新板验证完成后再退役。  
 > PCB 已打板；固件按 §8 落地，工作间配置见 `weatherstation_gongzuojian_battery.yaml`。
@@ -11,7 +11,7 @@
 
 | 位置 | 设备名（沿用旧设备） | 传感器 | 电池 | 气候间隔 | PMS 间隔 | 载板装配 |
 |---|---|---|---|---|---|---|
-| 客厅 | `weatherstation-livingroom` | BME280（0x76） | 1×18650 | 5 min | — | U5（装 BME280） |
+| 客厅 | `weatherstation-livingroom` | BME280（0x76）+ PMS5003 | 1×18650 | 5 min | 60 min，23:00–07:00 停 | U5 + P3 |
 | 主卧 | `weatherstation-zhuwo` | AHT20（0x38）+ BMP280（0x76）+ PMS5003 | 1×18650 | 10 min | 60 min，23:00–07:00 停 | U4/U5 + P3 |
 | 书房 | `weatherstation-gongzuojian` | AHT20 + BMP280 | 1×18650 | 15 min | — | U4/U5 |
 
@@ -21,8 +21,8 @@
 - 主卧/书房买 **AHT20 单模块**，现有两只 BMP280 继续用；客厅继续用 BME280；
 - 主卧 PMS 每 **60 min** 采样，夜间 23:00–07:00 停；气候每 **10 min**；书房每 **15 min**（与客厅同容量，间隔放宽省电）；
 - 充电电流统一 **1 A**（RPROG 1.2k，三台一致，单节 3000 mAh 约 0.33C）；
-- 三台共用 **一块全功能载板**，客厅/书房空贴 PMS 段；
-- 三台共用 **一种外壳**，按 1×18650 + PMS 尺寸设计，气候站 PMS 腔空置。
+- 三台共用 **一块全功能载板**；**2026-11-25 起客厅也装 PMS5003**（P3 装满，60 min、夜间停），只有书房空贴 PMS 段；
+- 三台共用 **一种外壳**，按 1×18650 + PMS 尺寸设计；客厅/主卧 PMS 外挂，书房背板出线口封住。
 
 决策（2026-11-13，BL0906 项目已完成，工作集中到天气站）：
 
@@ -256,7 +256,8 @@ GPIO15 ── U6 En            （GPIO15 已有 boot strap 10k 下拉，深睡=�
 
 | 节点 | 间隔 | 估算续航 |
 |---|---|---|
-| 客厅 | 5 min | 40–60 天 |
+| 客厅（仅气候） | 5 min | 40–60 天 |
+| 客厅（气候 5 min + PMS 60 min 夜间停） | 5 min + PMS 60 min | 25–35 天 |
 | 书房 | 15 min | 110–180 天 |
 | 书房（改 10 min） | 10 min | 75–120 天 |
 | 主卧 | 气候 10 min + PMS 60 min（夜间停） | 75–90 天 |
@@ -424,14 +425,15 @@ USB-C 5V (TP4056 IN+) ──┬── SS34 ── Vsys ── HT7833 ── 3V3 
 
 ---
 
-## 8. 固件方案（工作间已实现，2026-11-25）
+## 8. 固件方案（工作间/客厅已实现，2026-11-25）
 
 新配置**自包含电池逻辑**，不再使用 `weatherstation/base.yaml`、旧房间软链接和 MQTT/Domoticz。WiFi/API 用新的 `common/base_battery.yaml`，不直接复用 `common/base.yaml`（后者带 `captive_portal`，电池节点 WiFi 失败时会开 AP 持续耗电）。
 
 ### 8.1 文件结构
 
 ```
-common/base_battery.yaml                 # WiFi/API/OTA/logger/restart，无 captive_portal
+common/base_battery.yaml                 # WiFi/API/OTA/logger，无 captive_portal
+common/restart_button.yaml               # Restart 按钮（各房间 button: 列表里 include）
 weatherstation_battery/
   power.yaml                             # deep_sleep、globals、battery、USB 检测、USB 唤醒
   sensors/
@@ -440,14 +442,18 @@ weatherstation_battery/
     aht20.yaml                           # AHT20 0x38
     bmp280.yaml                          # BMP280 0x76，温度 internal
     bme280.yaml                          # 客厅 BME280 0x76
-    pms5003.yaml                         # 原始 internal + 发布 template
+    pms5003_raw.yaml                     # PMS 原始值 internal（避开预热垃圾）
+    pms5003_pm25.yaml                    # PM2.5 template，沿用旧 sensor id
+    pms5003_pm10.yaml                    # PM10 template，沿用旧 sensor id
   usb_power.yaml                         # USB 检测（气候版）
-  usb_power_pms.yaml                     # 主卧版，拔 USB 时多等 measure_pms
-  pms_control.yaml                       # uart、GPIO15 开关、measure_pms 脚本、time
+  usb_power_pms.yaml                     # 客厅/主卧版，拔 USB 时多等 measure_pms
+  pms_control.yaml                       # uart、GPIO15 开关、SNTP、boot_count
 weatherstation_livingroom_battery.yaml
 weatherstation_zhuwo_battery.yaml
 weatherstation_gongzuojian_battery.yaml
 ```
+
+`measure_pms` 脚本写在房间顶层 YAML 的 `script:` 里，不放进 `pms_control.yaml`：两个文件都定义 `script:` 时，YAML 的 `<<:` 合并会让显式 `script:` 覆盖 include 里的，导致脚本丢失。
 
 ### 8.2 公共配置
 
@@ -477,11 +483,9 @@ text_sensor:
       name: "Connected SSID"
     mac_address:
       name: "MAC Address"
-
-button:
-  - platform: restart
-    name: "Restart"
 ```
+
+`common/restart_button.yaml` 单独放重启按钮，因为 `button:` 只能有一个来源；各房间在顶层 `button:` 列表里 `- !include` 它，再加自己的按钮。客厅/主卧额外有 `Sample PMS`，按一下立刻执行 `measure_pms`，用于 bring-up。
 
 - 不启用 `captive_portal`；WiFi 失败时电池模式直接睡，USB 模式等下次人工处理。
 - `api: reboot_timeout: 0s`：深睡设备不需要 API 重连超时重启。
@@ -556,7 +560,7 @@ pressure:
 ### 8.4 PMS5003
 
 ```yaml
-# pms_control.yaml（主卧）
+# pms_control.yaml（客厅/主卧）：uart/time/switch；measure_pms 放在顶层 script 里
 uart:
   rx_pin: GPIO12
   baud_rate: 9600
@@ -570,7 +574,7 @@ time:
 
 switch:
   - platform: gpio
-    pin: D8            # GPIO15
+    pin: GPIO15
     id: pms_power
     internal: true
     restore_mode: ALWAYS_OFF
@@ -656,6 +660,10 @@ script:
 ```
 
 - 原始传感器 `internal` 是为了**避开预热阶段的垃圾值**；稳定后一次性 copy 到 template。
+- 工程里按 `- !include` 的要求拆成三个 mapping 文件：`pms5003_raw.yaml`、`pms5003_pm25.yaml`、`pms5003_pm10.yaml`；PMS 只保留旧的 PM2.5/PM10 两个实体，不新增 PM1.0。
+- `pmsx003` 启动时一定会发一次“主动模式”命令，即使 `update_interval: 0s`；ESP8266 软串口没配 `tx_pin` 会按字节刷 `UART doesn't have TX pins set!`。工程里把留空的 GPIO13 配成占位 TX（不接线），PMS 仍然只读。
+- 采集动作拆成两个脚本：`sample_pms` 只负责开 5V、预热、收帧、发布、断电；`measure_pms` 负责等 WiFi/SNTP、判断夜间，然后调用 `sample_pms` 并等它结束。客厅/主卧的 `Sample PMS` 按钮直接调 `sample_pms`，所以夜间也能手动强制采一次。
+- **深睡会清空 template 状态**：每次唤醒都是重启，非 PMS 唤醒时 PM2.5/PM10 没有新值，HA 会显示 unknown。客厅把上次 PM 值和 magic 写进 RTC user memory（block 1/2/3，block 0 是 boot_count），`on_boot` 先取回并 publish，这样每 5 min 唤醒都有值；`Sample PMS` 采到第一帧后写入，首次刷机后按一次即可播种。
 - 30 s 预热是默认；旧 zhuwo 站 20 s 能出数据，实测稳定后缩到 20 s，60 min 间隔下每天省约 10 mAh。
 - 夜间停依赖 SNTP；每次深睡唤醒都要重新同步，最多等 5 s。同步失败时按“非夜间”处理，照常采样。
 - 不想要夜间停：把 `night_start` / `night_end` 设成相同值（如 `0` / `0`），或删掉 `time` 块和夜间判断。
@@ -705,7 +713,7 @@ script:
 
 实际工程里拆成 `battery.yaml` 和 `battery_percent.yaml` 两个文件：ESPHome 的 `- !include` 要求每个文件本身是 mapping，不能直接放一个两元素的 list。
 
-`battery_cal` 是**单板**校准系数，放在各房间顶层 YAML 的 `substitutions:` 里（工作间 `0.9787`，即 4.14/4.23）。换 ESP 模块或换分压电阻都要重测：拔 USB、等电压稳定，万用表量 OUT+ 对 GND，`battery_cal = 万用表值 / HA 读数`。没校准时填 `1.0`。工作间校准后复测：OUT+ 4.131 V 对 HA 4.12 V，差 11 mV（0.27%），已足够，不再追。剩余误差主要来自 1% 分压电阻和 ADC 噪声。
+`battery_cal` 是**单板**校准系数，放在各房间顶层 YAML 的 `substitutions:` 里（工作间 `0.9787`，即 4.14/4.23；客厅 `0.9709`，即 4.175/4.30）。换 ESP 模块或换分压电阻都要重测：拔 USB、等电压稳定，万用表量 OUT+ 对 GND，`battery_cal = 万用表值 / HA 读数`。没校准时填 `1.0`。工作间校准后复测：OUT+ 4.131 V 对 HA 4.12 V，差 11 mV（0.27%），已足够，不再追。剩余误差主要来自 1% 分压电阻和 ADC 噪声。
 
 ```yaml
 # usb_power.yaml（气候版；主卧版在 on_release 里再多等 measure_pms）
@@ -815,6 +823,12 @@ esphome:
           condition:
             binary_sensor.is_off: usb_power
           then:
+            - wait_until:
+                condition:
+                  not:
+                    script.is_running: measure_pms
+                timeout: 90s
+            - delay: 500ms
             - if:
                 condition:
                   lambda: 'return id(battery_voltage).has_state() && id(battery_voltage).state < 3.50;'
@@ -848,16 +862,20 @@ sensor:
   - !include weatherstation_battery/sensors/battery_percent.yaml
   - !include weatherstation_battery/sensors/aht20.yaml
   - !include weatherstation_battery/sensors/bmp280.yaml
-  - !include weatherstation_battery/sensors/pms5003.yaml
+  - !include weatherstation_battery/sensors/pms5003_raw.yaml
+  - !include weatherstation_battery/sensors/pms5003_pm25.yaml
+  - !include weatherstation_battery/sensors/pms5003_pm10.yaml
 
 binary_sensor:
   - !include weatherstation_battery/usb_power_pms.yaml
 
 interval:
   - interval: ${climate_interval}
+    startup_delay: ${climate_interval}
     then:
       - script.execute: measure_climate
   - interval: ${pms_interval}
+    startup_delay: ${pms_interval}
     then:
       - script.execute: measure_pms
 ```
@@ -870,16 +888,18 @@ interval:
 | `measure_climate` | `component.update: bme280_1` + 400ms | `component.update: aht20_1` + `component.update: bmp280_1` + 400ms |
 | `sleep_duration` | 5min | 15min |
 | `climate_interval` | 5min | 15min |
-| PMS 文件/脚本 | 不包含 | 不包含 |
-| USB 检测 | `usb_power.yaml` | `usb_power.yaml` |
-| `on_boot` | 去掉 PMS 块和夜间判断 | 同左 |
-| `interval` | 只保留气候 | 只保留气候 |
+| PMS | 有：`pms5003_raw` + PM2.5/PM10 template，60 min、夜间停，第 1/每 12 次唤醒采 | 无 |
+| USB 检测 | `usb_power_pms.yaml` | `usb_power.yaml` |
+| 按钮 | Restart + `Sample PMS` | Restart |
+| `on_boot` | 含 boot_count/PMS 块，睡前等 `measure_pms` | 只采气候 |
+| `interval` | 气候 + PMS（USB 在线时） | 只保留气候 |
 
 ### 8.8 行为说明
 
 - 电池模式：每次唤醒采样 → 连 WiFi/API → 发布 → 睡；主卧第 1 次/每 6 次唤醒多采一次 PMS。
 - USB 模式：`deep_sleep.prevent` 生效，设备常在线；`interval` 重复采样；主卧 PMS 夜间同样跳过。
 - 纯 API 无 retain：HA 10 s 内没连上，本次数据会丢；不能接受就再加 MQTT retained（会增加复杂度和功耗）。
+- **`interval` 必须写 `startup_delay`**：ESPHome 的 interval 首次触发落在启动后 0–5 s 内随机位置，不写 `startup_delay` 时，电池节点每次唤醒都会被 interval 再采一次；PMS 的 60 min interval 更会变成“每次唤醒都采”。客厅/书房都写成 `startup_delay: ${climate_interval}` / `${pms_interval}`。
 - 深睡时 HA 会把设备标为不可用，这是预期行为；醒来后实体更新。
 - 旧 NodeMCU 的 Domoticz/MQTT 配置保留到新板验证完成；之后删除旧设备条目。
 
@@ -890,8 +910,8 @@ interval:
 三台**共用一种外壳**，已按「1×18650 + 载板 + 外挂 PMS」定稿，模型在 `hardware/enclosure/`（OpenSCAD + STL）。
 
 - **主卧**：单节 18650 电池仓 + 载板 + **盒外** PMS；PMS 不能闷在密封腔里，改为盒外挂件（方案待定），只用 8P 排线进箱，风机热和灰尘都不进箱。
-- **客厅**：同一外壳、同一电池仓，不装 PMS；背板出线口用胶塞或贴片封住。
-- **书房**：与客厅完全相同。
+- **客厅**：同一外壳、同一电池仓，**PMS 也外挂**（2026-11-25 起），背板出线口打开走 8P 排线。
+- **书房**：与客厅同壳同电池仓，不装 PMS；背板出线口用胶塞或贴片封住。
 - **传感器区**：AHT20/BMP280/BME280 插在载板 U4/U5 排针上，正对盖板通风槽（模块朝内装），AHT20 感测孔朝上；AHT20 不能完全密封，靠盖板竖槽自然对流。载板到盖板内表面 **19.4 mm**，AHT20 带针 10 mm、BMP280 带针 11.1 mm 都留足余量。
 - **USB-C 开孔**：TP4056 模块用 6 根线外接，3M VHB 贴在载板前侧（模块位禁布区），Type-C 从**左壁**伸出；左壁做 14×8×2.2 凹槽 + 10.5×4.5 通孔，中心高 37.4 mm，插头包胶停在凹槽里。模块两颗 LED 经盖板 2 个 Φ3 导光孔可见。
 - **按键/烧录孔**：RST、GPIO0、UART 排针可访问。
