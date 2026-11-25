@@ -1,0 +1,29 @@
+# PMS5003 电源/串口/时间，供客厅和主卧复用。
+# P3 升压 EN 接 GPIO15（boot strap，外部 10k 下拉，默认关断）。
+uart:
+  rx_pin: GPIO12          # PMS TX → 1k → GPIO12；GPIO12 外部 10k 下拉
+  # PMS 只读，TX 不接线；但 pmsx003 启动时会发一次“主动模式”命令，
+  # 软串口没有 TX 会反复报 “UART doesn't have TX pins set!”。GPIO13 在板上留空，
+  # 拿来当占位 TX，实际不接任何东西。
+  tx_pin: GPIO13
+  baud_rate: 9600
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: Asia/Shanghai
+    servers:
+      - ntp.aliyun.com
+
+switch:
+  - platform: gpio
+    pin: GPIO15
+    id: pms_power
+    internal: true
+    restore_mode: ALWAYS_OFF
+
+globals:
+  - id: boot_count
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"

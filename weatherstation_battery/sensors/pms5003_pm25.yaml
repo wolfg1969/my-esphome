@@ -1,0 +1,9 @@
+platform: template
+id: ${devicename}_${location_id}_pm_2_5
+name: "PM2.5"
+unit_of_measurement: "µg/m³"
+accuracy_decimals: 0
+device_class: pm25
+state_class: measurement
+icon: "mdi:molecule"
+update_interval: never

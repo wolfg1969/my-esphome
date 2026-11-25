@@ -1,0 +1,9 @@
+platform: template
+id: ${devicename}_${location_id}_pm_10_0
+name: "PM10"
+unit_of_measurement: "µg/m³"
+accuracy_decimals: 0
+device_class: pm10
+state_class: measurement
+icon: "mdi:molecule"
+update_interval: never

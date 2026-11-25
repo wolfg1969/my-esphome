@@ -1,0 +1,12 @@
+# 原始值 internal，避开 PMS 上电预热阶段的垃圾数据；稳定后由 measure_pms 拷到 template。
+platform: pmsx003
+type: PMSX003
+update_interval: 0s
+pm_2_5:
+  id: pm_2_5_raw
+  internal: true
+  accuracy_decimals: 0
+pm_10_0:
+  id: pm_10_0_raw
+  internal: true
+  accuracy_decimals: 0

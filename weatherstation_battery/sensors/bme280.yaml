@@ -1,0 +1,19 @@
+platform: bme280_i2c
+id: bme280_1
+address: 0x76
+update_interval: never
+temperature:
+  name: "Temperature"
+  id: "${devicename}_${location_id}_temp"
+  oversampling: 16x
+  accuracy_decimals: 1
+pressure:
+  name: "Pressure"
+  id: "${devicename}_${location_id}_bar"
+  oversampling: 16x
+  accuracy_decimals: 1
+humidity:
+  name: "Humidity"
+  id: "${devicename}_${location_id}_hum"
+  oversampling: 16x
+  accuracy_decimals: 1
