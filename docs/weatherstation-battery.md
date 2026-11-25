@@ -705,7 +705,7 @@ script:
 
 实际工程里拆成 `battery.yaml` 和 `battery_percent.yaml` 两个文件：ESPHome 的 `- !include` 要求每个文件本身是 mapping，不能直接放一个两元素的 list。
 
-`battery_cal` 是**单板**校准系数，放在各房间顶层 YAML 的 `substitutions:` 里（工作间 `0.9787`，即 4.14/4.23）。换 ESP 模块或换分压电阻都要重测：拔 USB、等电压稳定，万用表量 OUT+ 对 GND，`battery_cal = 万用表值 / HA 读数`。没校准时填 `1.0`。
+`battery_cal` 是**单板**校准系数，放在各房间顶层 YAML 的 `substitutions:` 里（工作间 `0.9787`，即 4.14/4.23）。换 ESP 模块或换分压电阻都要重测：拔 USB、等电压稳定，万用表量 OUT+ 对 GND，`battery_cal = 万用表值 / HA 读数`。没校准时填 `1.0`。工作间校准后复测：OUT+ 4.131 V 对 HA 4.12 V，差 11 mV（0.27%），已足够，不再追。剩余误差主要来自 1% 分压电阻和 ADC 噪声。
 
 ```yaml
 # usb_power.yaml（气候版；主卧版在 on_release 里再多等 measure_pms）
