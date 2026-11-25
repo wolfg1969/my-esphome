@@ -1,0 +1,95 @@
+{
+  "name": "室内天气站",
+  "owner_uuid": "8a09572948124a45803629c114923c84",
+  "creator_uuid": "8a09572948124a45803629c114923c84",
+  "created_at": "2026-10-31 22:54:46",
+  "updated_at": "2026-10-31 22:54:46",
+  "modifier_uuid": "8a09572948124a45803629c114923c84",
+  "content": "",
+  "archive": false,
+  "cbb_project": 0,
+  "thumb": "",
+  "ticket": 1,
+  "g_ticket": 1,
+  "boards": [],
+  "block_symbol_attrs_groups": {},
+  "default_sheet": "54894b6ae1cf15d4",
+  "branch_uuid": "",
+  "pcb_count": 0,
+  "format": "folder",
+  "profile": {
+    "boards": {
+      "6942e5ab9e8283ae": {
+        "uuid": "6942e5ab9e8283ae",
+        "title": "Board1",
+        "zIndex": 1
+      },
+      "e7bbed71d7b331f0": {
+        "uuid": "e7bbed71d7b331f0",
+        "title": "Board2",
+        "zIndex": 2
+      }
+    },
+    "schematics": {
+      "8cb1910d82685183": {
+        "uuid": "8cb1910d82685183",
+        "name": "Schematic1",
+        "board": "6942e5ab9e8283ae",
+        "source": "",
+        "version": "1794759625900",
+        "updateTime": 1794759625900
+      }
+    },
+    "sheets": {
+      "3057e3c78bd64f54": {
+        "uuid": "3057e3c78bd64f54",
+        "title": "P1",
+        "schematic_uuid": "8cb1910d82685183",
+        "zIndex": 1,
+        "source": "",
+        "version": "1794755072670",
+        "updateTime": 1794755072670
+      },
+      "d2f8d136c9611719": {
+        "uuid": "d2f8d136c9611719",
+        "title": "P2",
+        "schematic_uuid": "8cb1910d82685183",
+        "zIndex": 2,
+        "source": "",
+        "version": "1794755297822",
+        "updateTime": 1794755297822
+      },
+      "6e8019260573320a": {
+        "uuid": "6e8019260573320a",
+        "title": "P3",
+        "schematic_uuid": "8cb1910d82685183",
+        "zIndex": 3,
+        "source": "",
+        "version": "1794759625900",
+        "updateTime": 1794759625900
+      }
+    },
+    "pcbs": {
+      "9419c49d92faf3fd": {
+        "uuid": "9419c49d92faf3fd",
+        "title": "PCB1",
+        "board": "6942e5ab9e8283ae",
+        "parent_uuid": "",
+        "source": "",
+        "version": "1794759661043",
+        "updateTime": 1794759661043
+      }
+    },
+    "panels": {},
+    "blockSymbols": {},
+    "owner": {
+      "uuid": "8a09572948124a45803629c114923c84"
+    },
+    "simSchematics": {},
+    "simulations": {}
+  },
+  "config": {
+    "defaultSheet": "54894b6ae1cf15d4",
+    "settings": {}
+  }
+}

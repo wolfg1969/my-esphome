@@ -1,0 +1,13 @@
+platform: aht10
+id: aht20_1
+variant: AHT20
+address: 0x38
+update_interval: never
+temperature:
+  name: "Temperature"
+  id: "${devicename}_${location_id}_temp"
+  accuracy_decimals: 1
+humidity:
+  name: "Humidity"
+  id: "${devicename}_${location_id}_hum"
+  accuracy_decimals: 1
