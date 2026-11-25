@@ -9,11 +9,11 @@
 
 ## 1. 机队与目标
 
-| 位置 | 设备名（新） | 传感器 | 电池 | 气候间隔 | PMS 间隔 | 载板装配 |
+| 位置 | 设备名（沿用旧设备） | 传感器 | 电池 | 气候间隔 | PMS 间隔 | 载板装配 |
 |---|---|---|---|---|---|---|
-| 客厅 | `weatherstation-livingroom-battery` | BME280（0x76） | 1×18650 | 5 min | — | U5（装 BME280） |
-| 主卧 | `weatherstation-zhuwo-battery` | AHT20（0x38）+ BMP280（0x76）+ PMS5003 | 1×18650 | 10 min | 60 min，23:00–07:00 停 | U4/U5 + P3 |
-| 书房 | `weatherstation-gongzuojian-battery` | AHT20 + BMP280 | 1×18650 | 15 min | — | U4/U5 |
+| 客厅 | `weatherstation-livingroom` | BME280（0x76） | 1×18650 | 5 min | — | U5（装 BME280） |
+| 主卧 | `weatherstation-zhuwo` | AHT20（0x38）+ BMP280（0x76）+ PMS5003 | 1×18650 | 10 min | 60 min，23:00–07:00 停 | U4/U5 + P3 |
+| 书房 | `weatherstation-gongzuojian` | AHT20 + BMP280 | 1×18650 | 15 min | — | U4/U5 |
 
 决策（2026-11-07）：
 
@@ -485,8 +485,10 @@ button:
 
 - 不启用 `captive_portal`；WiFi 失败时电池模式直接睡，USB 模式等下次人工处理。
 - `api: reboot_timeout: 0s`：深睡设备不需要 API 重连超时重启。
-- 设备名用 `weatherstation-<room>-battery`，避免和仍在线的旧 NodeMCU 抢 mDNS；旧设备退役后可再改名。
-- **ESPHome 主机名上限 31 字符**：`weatherstation-gongzuojian-battery`（34）和 `weatherstation-livingroom-battery`（33）都超限。实际主机名用 `weatherstation-gongzuojian-batt`（31）/`weatherstation-livingroom-batt`（30），HA 里用 `friendly_name` 显示全名。
+- 设备名沿用旧 NodeMCU 的 `weatherstation-<room>`，传感器名也沿用旧名字（如 `Gong Zuo Jian Temperature`/`Pressure`/`Humidity`），这样换板后 entity_id 不变，仪表盘和自动化不用改。
+- **HA 不会因为同名就复用旧设备**：ESPHome 集成按 **MAC 地址** 建 config entry / device，新板换了 ESP-12F 就是新 MAC，必然生成新设备条目。要“不出现第二台设备”，必须先把旧条目删掉：旧板断电 → HA 里删除旧 ESPHome 设备 → 新板插 USB 保持唤醒 → HA 自动发现（或按 IP 手动添加）。旧设备在线时不要用同一主机名，会抢 mDNS。
+- 旧设备删除后，新实体按相同名字生成相同的 entity_id；recorder 历史按 entity_id 延续，长期统计一般也能接上。电池电压/电量/USB 电源是旧设备没有的新实体，会作为同一设备下的新 entity 出现。
+- 主机名都在 31 字符以内（`weatherstation-gongzuojian` 27、`weatherstation-livingroom` 25、`weatherstation-zhuwo` 19），不需要 `-batt` 缩写，也不再需要 `friendly_name` 覆盖。
 
 ### 8.3 传感器
 
@@ -499,15 +501,15 @@ id: bme280_1
 address: 0x76
 update_interval: never
 temperature:
-  name: "Temperature"
+  name: "${location_name} Temperature"
   oversampling: 16x
   accuracy_decimals: 1
 pressure:
-  name: "Pressure"
+  name: "${location_name} Pressure"
   oversampling: 16x
   accuracy_decimals: 1
 humidity:
-  name: "Humidity"
+  name: "${location_name} Humidity"
   oversampling: 16x
   accuracy_decimals: 1
 ```
@@ -522,10 +524,10 @@ variant: AHT20
 address: 0x38
 update_interval: never
 temperature:
-  name: "Temperature"
+  name: "${location_name} Temperature"
   accuracy_decimals: 1
 humidity:
-  name: "Humidity"
+  name: "${location_name} Humidity"
   accuracy_decimals: 1
 ```
 
@@ -536,15 +538,16 @@ id: bmp280_1
 address: 0x76
 update_interval: never
 temperature:
+  name: "${location_name} Temperature (BMP280)"
   internal: true        # 不建第二个温度实体
   oversampling: 16x
 pressure:
-  name: "Pressure"
+  name: "${location_name} Pressure"
   oversampling: 16x
   accuracy_decimals: 1
 ```
 
-- I2C：`sda: D1`、`scl: D2`、`frequency: 100kHz`、`scan: false`；首次 bring-up 临时改 `scan: true`，应看到 0x38 + 0x76。
+- I2C：`sda: GPIO5`、`scl: GPIO4`、`frequency: 100kHz`、`scan: false`；首次 bring-up 临时改 `scan: true`，应看到 0x38 + 0x76。
 - 所有传感器 `update_interval: never`，由脚本显式 `component.update`；否则清醒窗口内会重复发布。
 - AHT20/BMP280/BME280 模块自带 I2C 上拉（AHT20 实测：板载 472 = 4.7 k 排阻，上电后 SDA/SCL 空闲均 ≈3.3 V，另有 662K = XC6206 3.3 V LDO），载板预留 4.7 k 焊盘但**保持空贴**；两个 4 脚模块并联时上拉约 2–5 kΩ，100 kHz 可用。
 - AHT20 模块的 LDO 在 VIN=3V3 时工作在 dropout，输出约 3.2 V；AHT20 本身 2.0–5.5 V 可用，不影响读数。静态电流（LDO 1–2 µA + AHT20 睡眠 ~0.25 µA）远小于 35–50 µA 的深睡预算。
@@ -555,7 +558,7 @@ pressure:
 ```yaml
 # pms_control.yaml（主卧）
 uart:
-  rx_pin: D6
+  rx_pin: GPIO12
   baud_rate: 9600
 
 time:
@@ -670,8 +673,11 @@ script:
   samples: 16
   sampling_mode: avg
   # ESP8266 ADC 固定 0-1 V，不能写 attenuation
+  # 分压标称 5.7；再乘 ${battery_cal} 做单板校准（工作间实测 4.23 -> 4.14）
+  # 插 USB 充电时 OUT+ 比电芯端高约 0.1 V，校准要拔 USB 量 OUT+ 对 GND
   filters:
     - multiply: 5.7          # (470k + 100k) / 100k
+    - multiply: ${battery_cal}
   on_value:
     then:
       - lambda: |-
@@ -699,11 +705,13 @@ script:
 
 实际工程里拆成 `battery.yaml` 和 `battery_percent.yaml` 两个文件：ESPHome 的 `- !include` 要求每个文件本身是 mapping，不能直接放一个两元素的 list。
 
+`battery_cal` 是**单板**校准系数，放在各房间顶层 YAML 的 `substitutions:` 里（工作间 `0.9787`，即 4.14/4.23）。换 ESP 模块或换分压电阻都要重测：拔 USB、等电压稳定，万用表量 OUT+ 对 GND，`battery_cal = 万用表值 / HA 读数`。没校准时填 `1.0`。
+
 ```yaml
 # usb_power.yaml（气候版；主卧版在 on_release 里再多等 measure_pms）
 platform: gpio
 pin:
-  number: D5            # GPIO14
+  number: GPIO14
   mode: INPUT
 id: usb_power
 name: "USB Power"
@@ -755,8 +763,10 @@ deep_sleep:
 substitutions:
   devicename: weatherstation
   location_id: zhuwo
+  location_name: "Zhu Wo"
   sleep_duration: 10min
   climate_interval: 10min
+  battery_cal: "1.0"       # 每块板实测后改成 万用表值/HA读数
   pms_interval: 60min
   pms_interval_wakes: "6"
   night_start: "23"
@@ -767,7 +777,7 @@ substitutions:
 <<: !include weatherstation_battery/pms_control.yaml
 
 esphome:
-  name: ${devicename}-${location_id}-battery
+  name: ${devicename}-${location_id}
   on_boot:
     priority: -100
     then:
@@ -819,8 +829,8 @@ esp8266:
   board: nodemcuv2
 
 i2c:
-  sda: D1
-  scl: D2
+  sda: GPIO5
+  scl: GPIO4
   scan: false
   frequency: 100kHz
 
@@ -1039,7 +1049,7 @@ P2 网表：`3V3{C10.1,C5.1,J2.4,R18.2,U4.1,U5.1}`、`GND{C10.2,C5.2,C7.2,J2.3,Q
 - **天线净空**：ESP-12F 天线下方铺铜会掉 WiFi；升压电感和 PMS 风扇线远离天线。
 - **裸电芯**：TP4056 保护板 + PTC 是唯一保护；第一次充电有人值守；电池盒固定、引线加 strain relief。
 - **共用外壳**：三台完全同壳（94.8 × 72.8 × 50.4 mm）；主卧多一个背板 12×10 的 PMS 出线口，其余两台用胶塞封住；PMS 在盒外挂，风道不进箱。
-- **纯 API 与 Domoticz 迁移**：旧设备退役前两边可能同时在线；新设备名加 `-battery` 避免 mDNS 冲突。
+- **纯 API 与 Domoticz 迁移**：新固件沿用旧设备名/传感器名，但 HA 按 MAC 识别，换板后仍是新设备条目；必须先断电拆旧设备、在 HA 删除旧条目，再上电发现新板，否则会出现同名两台设备并抢 mDNS。
 
 ---
 

@@ -1,6 +1,6 @@
 platform: gpio
 pin:
-  number: D5            # GPIO14；不要开内部下拉，否则会破坏 100k/180k 分压
+  number: GPIO14        # 不要开内部下拉，否则会破坏 100k/180k 分压
   mode: INPUT
 id: usb_power
 name: "USB Power"

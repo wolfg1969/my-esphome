@@ -6,18 +6,17 @@
 substitutions:
   devicename: weatherstation
   location_id: gongzuojian
-  # 完整 "weatherstation-gongzuojian-battery" 是 34 字符，超过 ESPHome
-  # 31 字符主机名限制；主机名用 -batt，HA 里靠 friendly_name 显示全名。
-  device_name: weatherstation-gongzuojian-batt
   sleep_duration: 15min
   climate_interval: 15min
+  # 单板 ADC 校准系数：5.7 倍率下 HA 读 4.23 V 时万用表 4.14 V。
+  # 每块板 ESP8266 ADC 基准不同，换板必须重测；未校准时填 "1.0"。
+  battery_cal: "0.9787"
 
 <<: !include common/base_battery.yaml
 <<: !include weatherstation_battery/power.yaml
 
 esphome:
-  name: ${device_name}
-  friendly_name: "Weather Station 工作间 Battery"
+  name: weatherstation-gongzuojian
   on_boot:
     priority: -100
     then:
@@ -57,9 +56,9 @@ esp8266:
   board: nodemcuv2
 
 i2c:
-  sda: D1
-  scl: D2
-  scan: true             # 首次 bring-up 用；确认 0x38 + 0x76 后改回 false
+  sda: GPIO5
+  scl: GPIO4
+  scan: false             # 首次 bring-up 用；确认 0x38 + 0x76 后改回 false
   frequency: 100kHz
 
 script:

@@ -1,14 +1,17 @@
 platform: adc
-pin: A0
+pin: A0                # ESP8266 ADC 只有 A0，没有 GPIOxx 编号
 id: battery_voltage
 name: "Battery Voltage"
 update_interval: never
 samples: 16
 sampling_mode: avg
 # ESP8266 ADC 固定 0-1 V，不能写 attenuation。
-# 分压 470k/100k：(470 + 100) / 100 = 5.7
+# 分压 470k/100k 标称 5.7；再乘 ${battery_cal} 做单板校准。
+# 注意：插 USB 充电时，1 A 电流在低边保护 MOS/PTC 上的压降会让 OUT+ 比电芯端
+# 高约 0.1 V；校准要拔掉 USB、量 OUT+ 对 GND（ADC 实际看到的节点）。
 filters:
   - multiply: 5.7
+  - multiply: ${battery_cal}
 on_value:
   then:
     - lambda: |-
