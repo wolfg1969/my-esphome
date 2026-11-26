@@ -13,7 +13,7 @@
 wall      = 2.4;    // 侧壁厚
 floor_th  = 2.4;    // 底板厚
 lid_th    = 3.0;    // 盖板厚
-corner_r  = 4;      // 外形圆角
+corner_r  = 6;      // 外形圆角（R4 时四角 Φ5.4 沉台只剩 0.11 mm 刀刃，嘉立创按壁薄拒单）
 
 cav_w     = 90;     // 内腔宽（x）
 cav_d     = 68;     // 内腔深（y）
@@ -40,7 +40,7 @@ mod_y0    = 12;     // 立放后离底面 12 mm（避开盖板载板柱 Φ6 @(8.
 
 usbc_w    = 10;     // USB-C 开口（开在左壁，模块 Type-C 朝 -x）
 usbc_h    = 4.2;
-usbc_z    = pcb_z + 1.6 + 6 + 2.8;   // 模块在载板前侧：≈37.4
+usbc_z    = floor_th + pcb_z + pcb_th + 6 + 2.8;  // 模块在载板前侧：≈39.8
 vent_x0   = 42;     // 前壁传感器进风槽起始 x
 vent_n    = 6;      // 右侧（传感器区）槽数
 vent_nl   = 3;      // 左侧（升压/充电区）追加槽数
@@ -52,7 +52,16 @@ vent_h    = 14;     // 槽高
 screw_pilot = 1.7;  // M2.5 自攻底孔
 screw_hole  = 2.8;  // 通孔
 corner_boss = 5.4;  // 四角立柱直径（与内壁重叠，避免共面）
-rail_w      = 6.0;   // 底部垫高棱宽度
+rail_w      = 6.0;   // 底部垫高棱宽度（foot_style="rails" 时）
+
+foot_style  = "pads"; // "pads" = 4 个圆角支撑脚；"rails" = 2 条圆角长棱
+foot_w      = 10.0;   // 脚着地宽（x）
+foot_d      = 12.0;   // 脚着地长（z）
+foot_tw     = 6.0;    // 脚贴箱底宽（x）：上窄下宽，侧面往上收，打印不外悬
+foot_td     = 8.0;    // 脚贴箱底长（z）
+foot_h      = 5.0;    // 脚高（-y，垫高 5 mm）
+foot_r      = 1.2;    // 着地四角圆角；着地平面 ≈ 10×12 圆角矩形
+foot_inset  = 6.0;    // 脚离外缘
 pillar_d    = 6.0;  // 盖板下方载板支柱直径
 
 /* ---------- 派生 ---------- */
@@ -65,9 +74,13 @@ eps = 0.01;
 emb = 0.2;
 
 /* ---------- 工具 ---------- */
-module rbox(w, d, h, r) {
+// 圆角盒体：2D 圆角矩形再拉伸（比 hull 4 个圆柱干净，接缝处不会出 0.02 mm 薄片）
+module rr2d(w, d, r) {
     hull() for (x = [r, w-r], y = [r, d-r])
-        translate([x, y, 0]) cylinder(r = r, h = h, $fn = 32);
+        translate([x, y]) circle(r = r, $fn = 48);
+}
+module rbox(w, d, h, r) {
+    linear_extrude(height = h) rr2d(w, d, r);
 }
 module cav(x = 0, y = 0, z = 0) translate([wall + x, wall + y, floor_th + z]) children();
 
@@ -75,6 +88,23 @@ module pcb_holes() {   // 载板安装孔（内腔坐标）
     for (x = [pcb_x0 + hole_inset, pcb_x0 + pcb_w - hole_inset],
          y = [pcb_y0 + hole_inset, pcb_y0 + pcb_d - hole_inset])
         translate([wall + x, wall + y, 0]) children();
+}
+
+// 支撑脚：着地 bw × bd（y = -h），贴箱底 tw × td（y = 0，向里多伸 0.4 避免共面），
+// 四边同时往上收 → FDM（底面朝下）和 SLA 都不需要支撑。
+// 反过来（着地窄、越往上越宽）会在最底层出现 90° 悬垂，脚边会塌，别那么做。
+module rr(w, d, r) {         // 圆角矩形，居中
+    hull() for (x = [-w/2 + r, w/2 - r], y = [-d/2 + r, d/2 - r])
+        translate([x, y]) circle(r = r, $fn = 24);
+}
+module slab(w, d, r, th) {   // 水平薄板：y = 0…th，x/z 居中
+    rotate([-90, 0, 0]) linear_extrude(height = th) rr(w, d, r);
+}
+module foot(bw, bd, tw, td, h, r) {
+    hull() {
+        translate([0, -h, 0]) slab(bw, bd, r, 0.02);
+        translate([0, 0, 0]) slab(tw, td, max(r - 0.4, 0.4), 0.4);
+    }
 }
 
 /* ---------- 底座 ---------- */
@@ -87,9 +117,18 @@ module base() {
                     rbox(cav_w, cav_d, cav_h + 2*eps, max(corner_r - wall, 0.6));
             }
 
-            // 两条棱（沿出墙方向，从前到后；把箱体垫高 5 mm，底面孔才有气流）
-        for (x = [wall + 0.2, wall + cav_w - rail_w - 0.2])
-            translate([x, -5, -emb]) cube([rail_w, 5 + emb, floor_th + cav_h]);
+            // 垫高脚/棱：默认 4 个圆角支撑脚，避开底面进气孔；也可切回 2 条圆角长棱
+        if (foot_style == "pads") {
+            for (x = [foot_inset, outer_w - foot_inset - foot_w],
+                 z = [foot_inset, floor_th + cav_h - foot_inset - foot_d])
+                translate([x + foot_w/2, 0, z + foot_d/2])
+                    foot(foot_w, foot_d, foot_tw, foot_td, foot_h, foot_r);
+        } else {
+            for (x = [wall + 0.2 + rail_w/2, wall + cav_w - rail_w/2 - 0.2])
+                translate([x, 0, (floor_th + cav_h)/2])
+                    foot(rail_w, floor_th + cav_h + 2*emb,
+                         rail_w - 2, floor_th + cav_h + 2*emb, 5, 1.0);
+        }
 
         // 四角立柱（盖板螺钉，通到顶）
             for (x = [2.6, cav_w - 2.6], y = [2.6, cav_d - 2.6])
@@ -142,7 +181,8 @@ module base() {
                 cylinder(d = 4, h = wall + 2, $fn = 16);
 
         // 背部 PMS 排线出线口（立放后是背板右上角；8P 排线绕过载板右缘出来）
-        translate([76, 42, -1]) cube([12, 10, floor_th + 2]);
+        // 8P 2.54 母头胶壳宽约 20.3 mm，开口 22 × 12 才能让插头通过
+        translate([66, 42, -1]) cube([22, 12, floor_th + 2]);
 
         // 底面扎带孔（把电池盒/模块固定在底板上，可选）
         for (x = [10, cav_w - 10])
@@ -159,9 +199,10 @@ module lid() {
             translate([wall + 0.25, wall + 0.25, -1.2])
                 rbox(cav_w - 0.5, cav_d - 0.5, 1.5, max(corner_r - wall, 0.6));
             // 载板支柱（从盖板下表面往下垂）
+            // 注意：这里不能用 cav()，cav() 会再加 floor_th，支柱会短 2.4 mm
             for (x = [pcb_x0 + hole_inset, pcb_x0 + pcb_w - hole_inset],
                  y = [pcb_y0 + hole_inset, pcb_y0 + pcb_d - hole_inset])
-                cav(x, y, -(cav_h - pcb_z - pcb_th))
+                translate([wall + x, wall + y, -(cav_h - pcb_z - pcb_th)])
                     cylinder(d = pillar_d, h = cav_h - pcb_z - pcb_th + 0.2, $fn = 24);
         }
 
@@ -170,12 +211,14 @@ module lid() {
              y = [wall + 2.6, wall + cav_d - 2.6]) {
             translate([x, y, -2]) cylinder(d = screw_hole, h = lid_th + 3, $fn = 16);
             translate([x, y, lid_th - 1.2]) cylinder(d = 5.4, h = lid_th, $fn = 20);
+            // 唇边在四角让开：Φ2.8 螺钉孔原本会把唇边角切成 1 mm 刀口
+            translate([x, y, -1.5]) cylinder(d = 6.5, h = 1.7, $fn = 32);
         }
 
         // 载板支柱底孔（从柱底往上，M2.5 自攻）
         for (x = [pcb_x0 + hole_inset, pcb_x0 + pcb_w - hole_inset],
              y = [pcb_y0 + hole_inset, pcb_y0 + pcb_d - hole_inset])
-            cav(x, y, -(cav_h - pcb_z - pcb_th) - 0.5)
+            translate([wall + x, wall + y, -(cav_h - pcb_z - pcb_th) - 0.5])
                 cylinder(d = screw_pilot, h = 9, $fn = 12);
 
         // 2 个导光柱孔 Φ3：LED1(u=3,c=1)、LED2(u=8,c=1)，0603；
