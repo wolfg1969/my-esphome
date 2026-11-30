@@ -1095,4 +1095,4 @@ P2 网表：`3V3{C10.1,C5.1,J2.4,R18.2,U4.1,U5.1}`、`GND{C10.2,C5.2,C7.2,J2.3,Q
   - time/SNTP: <https://esphome.io/components/time/sntp/>
   - API: <https://esphome.io/components/api/>
 - PMS5003 数据手册（Plantower）：5 V、工作电流 ≤100 mA、待机 ≤200 µA、UART 9600、上电约 30 s 稳定。
-- 独立 PMS 电池站的旧方案（备选/历史）：`docs/airquality-battery.md`。
+- 独立 PMS 电池站的旧方案已删除，需要时查 git 历史。
