@@ -1,0 +1,199 @@
+substitutions:
+  devicename: weatherstation
+  location_id: zhuwo
+  sleep_duration: 10min
+  climate_interval: 5min
+  pms_interval: 60min
+  pms_interval_wakes: "6"
+  night_start: "23"
+  night_end: "7"
+  # 单板 ADC 校准系数：5.7 倍率下唤醒上报 4.23 V 时万用表 4.173 V。
+  # 每块板 ESP8266 ADC 基准不同，换板必须重测；未校准时填 "1.0"。
+  battery_cal: "0.9865"
+
+<<: !include common/base_battery.yaml
+<<: !include weatherstation_battery/power.yaml
+<<: !include weatherstation_battery/pms_control.yaml
+
+esphome:
+  name: weatherstation-zhuwo
+  on_boot:
+    priority: -100
+    then:
+      - delay: 250ms
+      - if:
+          condition:
+            binary_sensor.is_on: usb_power
+          then:
+            - deep_sleep.prevent: deep_sleep_1
+          else:
+            - deep_sleep.allow: deep_sleep_1
+      - script.execute: measure_climate
+      # 深睡每次重启都会清空 template 状态；把上次的 PM 值从 RTC 取回来先发布，
+      # 避免非 PMS 唤醒时 HA 里 PM2.5/PM10 变成 unknown。
+      - lambda: |-
+          uint32_t magic = 0;
+          ESP.rtcUserMemoryRead(3, &magic, sizeof(magic));
+          if (magic == 0x504D5331) {
+            float v25 = 0.0f, v10 = 0.0f;
+            ESP.rtcUserMemoryRead(1, (uint32_t *) &v25, sizeof(v25));
+            ESP.rtcUserMemoryRead(2, (uint32_t *) &v10, sizeof(v10));
+            if (v25 >= 0.0f && v25 <= 1000.0f)
+              id(${devicename}_${location_id}_pm_2_5).publish_state(v25);
+            if (v10 >= 0.0f && v10 <= 1000.0f)
+              id(${devicename}_${location_id}_pm_10_0).publish_state(v10);
+          }
+      - lambda: |-
+          uint32_t count = 0;
+          ESP.rtcUserMemoryRead(0, &count, sizeof(count));
+          if (count == 0xFFFFFFFF || count > 1000000) count = 0;
+          count++;
+          ESP.rtcUserMemoryWrite(0, &count, sizeof(count));
+          id(boot_count) = count;
+      - if:
+          condition:
+            lambda: 'return id(boot_count) == 1 || (id(boot_count) % ${pms_interval_wakes}) == 0;'
+          then:
+            - if:
+                condition:
+                  or:
+                    - binary_sensor.is_on: usb_power
+                    - lambda: 'return !id(battery_voltage).has_state() || id(battery_voltage).state >= 3.50;'
+                then:
+                  - script.execute: measure_pms
+      - wait_until:
+          condition:
+            wifi.connected:
+          timeout: 15s
+      - wait_until:
+          condition:
+            api.connected:
+          timeout: 10s
+      - delay: 500ms
+      - if:
+          condition:
+            binary_sensor.is_off: usb_power
+          then:
+            - wait_until:
+                condition:
+                  not:
+                    script.is_running: measure_pms
+                timeout: 90s
+            - delay: 500ms
+            - if:
+                condition:
+                  lambda: 'return id(battery_voltage).has_state() && id(battery_voltage).state < 3.50;'
+                then:
+                  - deep_sleep.enter:
+                      id: deep_sleep_1
+                      sleep_duration: 30min
+                else:
+                  - deep_sleep.enter: deep_sleep_1
+
+esp8266:
+  board: nodemcuv2
+
+i2c:
+  sda: GPIO5
+  scl: GPIO4
+  scan: false              # 首次 bring-up 用；确认 0x38 + 0x76 后改回 false
+  frequency: 100kHz
+
+script:
+  - id: measure_climate
+    mode: single
+    then:
+      - component.update: battery_voltage
+      - component.update: aht20_1
+      - component.update: bmp280_1
+      - delay: 400ms
+  - id: sample_pms
+    mode: single
+    then:
+      - switch.turn_on: pms_power
+      - delay: 30s
+      - wait_until:
+          condition:
+            lambda: 'return id(pm_2_5_raw).has_state();'
+          timeout: 15s
+      - delay: 5s
+      - lambda: |-
+          bool has25 = id(pm_2_5_raw).has_state();
+          bool has10 = id(pm_10_0_raw).has_state();
+          if (has25) {
+            float v25 = id(pm_2_5_raw).state;
+            id(${devicename}_${location_id}_pm_2_5).publish_state(v25);
+            ESP.rtcUserMemoryWrite(1, (uint32_t *) &v25, sizeof(v25));
+          }
+          if (has10) {
+            float v10 = id(pm_10_0_raw).state;
+            id(${devicename}_${location_id}_pm_10_0).publish_state(v10);
+            ESP.rtcUserMemoryWrite(2, (uint32_t *) &v10, sizeof(v10));
+          }
+          if (has25 && has10) {
+            uint32_t magic = 0x504D5331;  // "PMS1"
+            ESP.rtcUserMemoryWrite(3, &magic, sizeof(magic));
+          }
+      - switch.turn_off: pms_power
+  - id: measure_pms
+    mode: single
+    then:
+      - wait_until:
+          condition:
+            wifi.connected:
+          timeout: 15s
+      - wait_until:
+          condition:
+            time.has_time:
+              id: sntp_time
+          timeout: 5s
+      - if:
+          condition:
+            lambda: |-
+              if (!id(sntp_time).now().is_valid()) return false;
+              int h = id(sntp_time).now().hour;
+              return (${night_start} < ${night_end})
+                ? (h >= ${night_start} && h < ${night_end})
+                : (h >= ${night_start} || h < ${night_end});
+          then:
+            - logger.log: "Night window: skip PMS"
+          else:
+            - script.execute: sample_pms
+            - wait_until:
+                condition:
+                  not:
+                    script.is_running: sample_pms
+                timeout: 90s
+
+sensor:
+  - !include weatherstation_battery/sensors/battery.yaml
+  - !include weatherstation_battery/sensors/battery_percent.yaml
+  - !include weatherstation_battery/sensors/aht20.yaml
+  - !include weatherstation_battery/sensors/bmp280.yaml
+  - !include weatherstation_battery/sensors/pms5003_raw.yaml
+  - !include weatherstation_battery/sensors/pms5003_pm25.yaml
+  - !include weatherstation_battery/sensors/pms5003_pm10.yaml
+
+binary_sensor:
+  - !include weatherstation_battery/usb_power_pms.yaml
+
+button:
+  - !include common/restart_button.yaml
+  - platform: template
+    name: "Sample PMS"
+    on_press:
+      - script.execute: sample_pms
+
+interval:
+  # ESPHome 的 interval 首次触发会在启动后 0–5 s 内随机发生；
+  # 不加 startup_delay 的话，电池模式每次唤醒都会被 interval 再采一次，
+  # PMS 的 60 min interval 也会变成每次唤醒都采。startup_delay 让首次触发
+  # 至少等到一个完整间隔之后，深睡设备在醒来窗口内就不会被它触发。
+  - interval: ${climate_interval}
+    startup_delay: ${climate_interval}
+    then:
+      - script.execute: measure_climate
+  - interval: ${pms_interval}
+    startup_delay: ${pms_interval}
+    then:
+      - script.execute: measure_pms
