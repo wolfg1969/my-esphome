@@ -1,0 +1,7 @@
+# WiFi RSSI。深睡设备在线窗口只有几十秒，update_interval 设为 never，
+# 由 on_boot 在 WiFi 连上后、以及 USB 在线模式下由 measure_climate 主动更新。
+platform: wifi_signal
+id: wifi_signal_db
+name: "WiFi Signal"
+update_interval: never
+entity_category: diagnostic

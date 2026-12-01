@@ -65,6 +65,7 @@ esphome:
           condition:
             wifi.connected:
           timeout: 15s
+      - component.update: wifi_signal_db
       - wait_until:
           condition:
             api.connected:
@@ -107,6 +108,12 @@ script:
       - component.update: aht20_1
       - component.update: bmp280_1
       - delay: 400ms
+      # 电池模式唤醒时 WiFi 还没连上，跳过；USB 在线模式下每轮刷新一次 RSSI。
+      - if:
+          condition:
+            wifi.connected:
+          then:
+            - component.update: wifi_signal_db
   - id: sample_pms
     mode: single
     then:
@@ -169,6 +176,7 @@ sensor:
   - !include weatherstation_battery/sensors/battery.yaml
   - !include weatherstation_battery/sensors/battery_percent.yaml
   - !include weatherstation_battery/sensors/aht20.yaml
+  - !include weatherstation_battery/sensors/wifi_signal.yaml
   - !include weatherstation_battery/sensors/bmp280.yaml
   - !include weatherstation_battery/sensors/pms5003_raw.yaml
   - !include weatherstation_battery/sensors/pms5003_pm25.yaml
