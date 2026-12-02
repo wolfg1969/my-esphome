@@ -34,9 +34,13 @@ git add 'hardware/室内天气站'
 git commit -m "hardware: update 室内天气站 schematic"
 ```
 
-脚本从 `$LCEDA_PROJECTS`（可选）、`~/文档/LCEDA-Pro/projects`、
-`~/Dev/LCEDA-Pro/projects` 依次查找工程目录，用 `rsync -a --delete` 镜像，
-所以 LCEDA 里删除的图页/文件也会从快照删除。
+脚本从 `$LCEDA_PROJECTS`（可选）或 `~/文档/LCEDA-Pro/projects` 查找工程目录，
+用 `rsync -a --delete` 镜像，所以 LCEDA 里删除的图页/文件也会从快照删除。
+
+工程库只有一处：`~/文档/LCEDA-Pro/projects/`（2026-12-02 把旧
+`~/Dev/LCEDA-Pro/projects/` 合并进来，旧目录已停用）。LCEDA 的数据根也是
+`~/文档/LCEDA-Pro`（数据库、配置、日志在这里），其 `config.json` 的
+`APP_PROJECT_DIR` 指向自身；不要再让两边互指。
 
 ## 还原 / 换机器
 

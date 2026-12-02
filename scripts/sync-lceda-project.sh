@@ -13,14 +13,14 @@ repo="$(git rev-parse --show-toplevel)"
 dst="$repo/hardware/$name"
 
 src=""
-for d in "${LCEDA_PROJECTS:-}" "$HOME/文档/LCEDA-Pro/projects" "$HOME/Dev/LCEDA-Pro/projects"; do
+for d in "${LCEDA_PROJECTS:-}" "$HOME/文档/LCEDA-Pro/projects"; do
     if [[ -n "$d" && -f "$d/$name/$name.eprj3" ]]; then
         src="$d/$name"
         break
     fi
 done
 if [[ -z "$src" ]]; then
-    echo "project not found: $name (looked in LCEDA_PROJECTS, ~/文档/LCEDA-Pro/projects, ~/Dev/LCEDA-Pro/projects)" >&2
+    echo "project not found: $name (looked in LCEDA_PROJECTS, ~/文档/LCEDA-Pro/projects)" >&2
     exit 1
 fi
 

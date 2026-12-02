@@ -15,11 +15,11 @@
 /*demo*
 
 /.venv/
-/.claude/*
-!/.claude/skills/
+/.claude/
 /.easyeda/
 /.dsh/
 /.scr*/
+/.work/
 
 **/__pycache__/
 
