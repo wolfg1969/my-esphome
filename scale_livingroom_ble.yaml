@@ -40,6 +40,10 @@ sensor:
     weight:
       name: "Xiaomi Mi Scale Weight"
       id: xiaomi_mi_scale_weight
+      # 同一稳定值重复发布时也强制发 state_changed，
+      # 否则 76.75 → 76.75 时 HA 不发事件，bodymiscale 收不到称重。
+      # 连续两人称重出现完全相同的稳定值几乎不可能，可放心开启。
+      force_update: true
       # xiaomi_miscale 对同一个"稳定"读数会重复 publish，所以按
       # "距上一次 ≥ 3 秒" 才算新的一次称重，避免时间被连续刷新。
       on_value:
@@ -61,6 +65,7 @@ sensor:
     impedance:
       name: "Xiaomi Mi Scale Impedance"
       id: xiaomi_mi_scale_impedance
+      force_update: true
 
 text_sensor:
   # 最近一次称重时间（HA 里会显示成 timestamp）。ESP 只用 HA 时间生成。
