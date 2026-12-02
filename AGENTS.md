@@ -47,12 +47,11 @@ secrets.yaml             根目录密钥（gaming_pc_mac_addr；不入库）
 存在 secrets.yaml。两个 secrets.yaml 都不入库（.gitignore 排除 `**/secrets.yaml`），
 仓库里只有 `common/secrets.yaml.example` 模板。
 
-- 根目录 `secrets.yaml`：只有 `gaming_pc_mac_addr`。根目录 YAML（如
-  `scale_livingroom_ble.yaml`）里的 `!secret` 只能找到它。
+- 根目录 `secrets.yaml`：`gaming_pc_mac_addr` + BLE MAC（`airburg_emo_plus_bt_mac`、
+  `lywsd02_bt_mac`、`scale_bt_mac`）。根目录 YAML（如 `scale_livingroom_ble.yaml`）
+  里的 `!secret` 只能找到它。
 - `common/secrets.yaml`：`wifi_ssid`/`wifi_password`/`mqtt_broker`/
-  `gaming_pc_mac_addr`。BLE MAC 类 secret 两边都没有——`scale_bt_mac`、
-  `lywsd02_bt_mac` 两个键尚未补，所以 `scale_livingroom_ble.yaml` 和
-  `weatherstation_livingroom_ble.yaml` 的 `esphome config` 一直失败。
+  `gaming_pc_mac_addr`。
 
 ## 在用配置验证状态（2026-12-02）
 
@@ -64,8 +63,8 @@ secrets.yaml             根目录密钥（gaming_pc_mac_addr；不入库）
 | weatherstation_livingroom_battery.yaml | 通过 | 电池天气站·客厅（BME280+PMS5003） |
 | weatherstation_zhuwo_battery.yaml | 通过 | 电池天气站·主卧（AHT20+BMP280+PMS5003） |
 | powermeter-pzem004t.yaml | 通过 | ESP8266 + Modbus RTU（PZEM-004T，在用） |
-| scale_livingroom_ble.yaml | 失败 | 缺 `scale_bt_mac`（根 secrets 未有此键） |
-| weatherstation_livingroom_ble.yaml | 失败 | 缺 `lywsd02_bt_mac` |
+| scale_livingroom_ble.yaml | 通过 | BLE 体重秤（根 secrets 已补 `scale_bt_mac`） |
+| weatherstation_livingroom_ble.yaml | 通过 | BLE 温湿度钟（根 secrets 已补 `lywsd02_bt_mac`） |
 
 ## BL0906 硬件约定
 
@@ -342,16 +341,19 @@ secrets.yaml             根目录密钥（gaming_pc_mac_addr；不入库）
 ### scale_livingroom_ble.yaml
 
 - ESP32 `denky32`，ESP-IDF，BLE 小米体重秤 V2（`xiaomi_miscale`）。
-- 两个用户区间：Yong 60–80kg，Yan 40–60kg；体重落在哪个区间，就写对应用户的
-  template number/sensor；用 HA 时间记录最近测量时间。
-- `mac_address: !secret scale_bt_mac` 缺失，`esphome config` 失败；使用前先补 secrets。
+- 体重/阻抗直接发 HA；最近测量时间由 `on_value` 用 HA 时间生成 RFC3339 文本
+  （`Last Weighing Time` template text_sensor），无 per-user template——
+  用户区分交给 HA 侧按体重区间分（旧的双用户 template number 已删）。
+- `mac_address: !secret scale_bt_mac`（根 secrets 已补）。
 
 ### weatherstation_livingroom_ble.yaml
 
-- ESP32 `lolin32_lite`，BLE LYWSD02（temp/hum/battery）。
-- 仍走历史遗留的 MQTT→Domoticz 桥接（`common/mqtt.yaml`，`mqtt_client` 发
-  `domoticz/in` idx 90）；Domoticz 已不再使用，重写此配置时应改为 HA 原生 API。
-- `sensors/` 里的 `!secret lywsd02_bt_mac` 缺失，`esphome config` 失败。
+- ESP32 `lolin32_lite`，BLE LYWSD02（temp/hum/battery），直接定义 `sensor:`
+  xiaomi_lywsd02，不再用 `!include_dir_list` 片段
+  （`weatherstation/living_room_ble/` 已整体退到 `retired/`）。
+- 已改走 HA 原生 API（`common/base.yaml`），MQTT/Domoticz 桥接已移除，
+  NaN 值用 lambda 过滤不上报。
+- `mac_address: !secret lywsd02_bt_mac`（根 secrets 已补）。
 
 ## retired/ 目录约定
 

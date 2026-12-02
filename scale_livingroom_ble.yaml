@@ -3,12 +3,6 @@ substitutions:
   location_id: livingroom
   location_name: Living Room
   mac_address: !secret scale_bt_mac
-  user1_name: "Yong"
-  user1_weight_min: "60"
-  user1_weight_max: "80"
-  user2_name: "Yan"
-  user2_weight_min: "40"
-  user2_weight_max: "60"
 
 esphome:
   name: ${devicename}-${location_id}
@@ -23,172 +17,55 @@ esp32:
 esp32_ble_tracker:
 
 time:
+  # 只能用 homeassistant 平台：ESP 没有 NTP，未同步时 now().is_valid() 为 false，下面的条件会跳过写时间。
   - platform: homeassistant
     id: esp_time
 
-number:
-  # User 1
-  - platform: template
-    name: "Weight Number ${user1_name}"
-    id: weight_num_user1
-    restore_value: true
-    optimistic: true
-    min_value: 0
-    max_value: 200
-    step: 0.1
-    unit_of_measurement: "kg"
-    internal: true
-  - platform: template
-    name: "Impedance Number ${user1_name}"
-    id: impedance_num_user1
-    restore_value: true
-    optimistic: true
-    min_value: 0
-    max_value: 1000
-    step: 0.1
-    unit_of_measurement: "ohm"
-    internal: true
-  - platform: template
-    name: "Last Measurement Time Number ${user1_name}"
-    id: last_measurement_time_num_user1
-    restore_value: true
-    optimistic: true
-    min_value: 0
-    max_value: 4294967295
-    step: 0.1
-    unit_of_measurement: "%"
-    internal: true
-  # User 2
-  - platform: template
-    name: "Weight Number ${user2_name}"
-    id: weight_num_user2
-    restore_value: true
-    optimistic: true
-    min_value: 0
-    max_value: 200
-    step: 0.1
-    unit_of_measurement: "kg"
-    internal: true
-  - platform: template
-    name: "Impedance Number ${user2_name}"
-    id: impedance_num_user2
-    restore_value: true
-    optimistic: true
-    min_value: 0
-    max_value: 1000
-    step: 0.1
-    unit_of_measurement: "ohm"
-    internal: true
-  - platform: template
-    name: "Last Measurement Time Number ${user2_name}"
-    id: last_measurement_time_num_user2
-    restore_value: true
-    optimistic: true
-    min_value: 0
-    max_value: 4294967295
-    step: 0.1
-    unit_of_measurement: "%"
-    internal: true
+globals:
+  # 上一次"被认定为新称重"的时间戳（秒）。0 表示还没称过。
+  - id: last_weighing_stamp
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
 
 sensor:
-  # Weight sensor for User 1
-  - platform: template
-    name: "Weight ${user1_name}"
-    id: weight_user1
-    unit_of_measurement: "kg"
-    icon: "mdi:weight-kilogram"
-    accuracy_decimals: 2
-    state_class: measurement
-    lambda: "return id(weight_num_user1).state;"
-
-  # Impedance sensor for User 1
-  - platform: template
-    name: "Impedance ${user1_name}"
-    id: impedance_user1
-    unit_of_measurement: "ohm"
-    icon: "mdi:omega"
-    accuracy_decimals: 0
-    state_class: measurement
-    lambda: "return id(impedance_num_user1).state;"
-
-  # Last measurement time sensor for User 1
-  - platform: template
-    name: "Last Measurement Time ${user1_name}"
-    id: last_measurement_time_user1
-    lambda: "return id(last_measurement_time_num_user1).state;"
-    device_class: timestamp
-
-  # Weight sensor for User 2
-  - platform: template
-    name: "Weight ${user2_name}"
-    id: weight_user2
-    unit_of_measurement: "kg"
-    icon: "mdi:weight-kilogram"
-    accuracy_decimals: 2
-    state_class: measurement
-    lambda: "return id(weight_num_user2).state;"
-
-  # Impedance sensor for User 2
-  - platform: template
-    name: "Impedance ${user2_name}"
-    id: impedance_user2
-    unit_of_measurement: "ohm"
-    icon: "mdi:omega"
-    accuracy_decimals: 0
-    state_class: measurement
-    lambda: "return id(impedance_num_user2).state;"
-
-  # Last measurement time sensor for User 2
-  - platform: template
-    name: "Last Measurement Time ${user2_name}"
-    id: last_measurement_time_user2
-    lambda: "return id(last_measurement_time_num_user2).state;"
-    device_class: timestamp
-  
-  # Weight sensor Xiaomi Mi Scale V2
+  # ---------------------------------------------------------------------------
+  # 只保留原始称重两个实体。"这是谁的体重"由 HA 的 bodymiscale 集成判断
+  # （profile_method: weight_range），ESPHome 不再按体重区间分人。
+  # ---------------------------------------------------------------------------
   - platform: xiaomi_miscale
     mac_address: ${mac_address}
+    # 没有阻抗的包（只穿袜子、没光脚踩金属片）清成 NaN，别让 HA 拿旧阻抗配新体重
+    clear_impedance: true
     weight:
       name: "Xiaomi Mi Scale Weight"
       id: xiaomi_mi_scale_weight
+      # xiaomi_miscale 对同一个"稳定"读数会重复 publish，所以按
+      # "距上一次 ≥ 3 秒" 才算新的一次称重，避免时间被连续刷新。
       on_value:
         then:
-          - if:
-              condition:
-                lambda: 'return (id(xiaomi_mi_scale_weight).state >= atof("${user1_weight_min}")) && (id(xiaomi_mi_scale_weight).state <= atof("${user1_weight_max}"));'
-              then:
-                - number.set:
-                    id: weight_num_user1
-                    value: !lambda "return id(xiaomi_mi_scale_weight).state;"
-                - number.set:
-                    id: last_measurement_time_num_user1
-                    value: !lambda "return id(esp_time).now().timestamp;"
-          - if:
-              condition:
-                lambda: 'return (id(xiaomi_mi_scale_weight).state >= atof("${user2_weight_min}")) && (id(xiaomi_mi_scale_weight).state <= atof("${user2_weight_max}"));'
-              then:
-                - number.set:
-                    id: weight_num_user2
-                    value: !lambda "return id(xiaomi_mi_scale_weight).state;"
-                - number.set:
-                    id: last_measurement_time_num_user2
-                    value: !lambda "return id(esp_time).now().timestamp;"
+          - lambda: |-
+              auto t = id(esp_time).now();
+              if (!t.is_valid())
+                return;
+              uint32_t ts = t.timestamp;
+              if (ts - id(last_weighing_stamp) < 3)
+                return;
+              id(last_weighing_stamp) = ts;
+              // ESPHome 的 %z 会输出 "+0000"，插冒号写成 RFC3339 "+00:00"
+              char buf[32];
+              t.strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%S%z");
+              std::string iso(buf);
+              iso.insert(iso.size() - 2, ":");
+              id(last_weighing_time).publish_state(iso);
     impedance:
       name: "Xiaomi Mi Scale Impedance"
       id: xiaomi_mi_scale_impedance
-      on_value:
-        then:
-          - if:
-              condition:
-                lambda: 'return (id(xiaomi_mi_scale_weight).state >= atof("${user1_weight_min}")) && (id(xiaomi_mi_scale_weight).state <= atof("${user1_weight_max}"));'
-              then:
-                - number.set:
-                    id: impedance_num_user1
-                    value: !lambda "return id(xiaomi_mi_scale_impedance).state;"
-          - if:
-              condition:
-                lambda: 'return (id(xiaomi_mi_scale_weight).state >= atof("${user2_weight_min}")) && (id(xiaomi_mi_scale_weight).state <= atof("${user2_weight_max}"));'
-              then:
-                - number.set:
-                    id: impedance_num_user2
-                    value: !lambda "return id(xiaomi_mi_scale_impedance).state;"
+
+text_sensor:
+  # 最近一次称重时间（HA 里会显示成 timestamp）。ESP 只用 HA 时间生成。
+  - platform: template
+    name: "Last Weighing Time"
+    id: last_weighing_time
+    icon: mdi:clock-outline
+    update_interval: never
