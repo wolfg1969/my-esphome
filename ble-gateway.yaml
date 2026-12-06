@@ -1,0 +1,109 @@
+esphome:
+  name: ble-gateway
+
+esp32:
+  board: lolin32_lite
+  framework:
+    type: esp-idf
+
+<<: !include common/base.yaml
+
+esp32_ble:
+
+esp32_ble_tracker:
+
+time:
+  # 只能用 homeassistant 平台：ESP 没有 NTP，未同步时 now().is_valid() 为 false，下面的条件会跳过写时间。
+  - platform: homeassistant
+    id: esp_time
+
+globals:
+  # 上一次"被认定为新称重"的时间戳（秒）。0 表示还没称过。
+  - id: last_weighing_stamp
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+
+sensor:
+  - platform: xiaomi_lywsd02
+    mac_address: !secret lywsd02_bt_mac
+    temperature:
+      name: "LYWSD02 Temperature"
+      id: "lywsd02_temp"
+      filters:
+      - lambda: |-
+          if (isnan(x)) return {};
+          return x; 
+    humidity:
+      name: "LYWSD02 Humidity"
+      id: "lywsd02_hum"
+      filters:
+      - lambda: |-
+          if (isnan(x)) return {};
+          return x; 
+    battery_level:
+      name: "LYWSD02 Battery Level"
+      id: "lywsd02_battery_level"
+      filters:
+      - lambda: |-
+          if (isnan(x)) return {};
+          return x; 
+  # ---------------------------------------------------------------------------
+  # 只保留原始称重两个实体。"这是谁的体重"由 HA 的 bodymiscale 集成判断
+  # （profile_method: weight_range），ESPHome 不再按体重区间分人。
+  # ---------------------------------------------------------------------------
+  - platform: xiaomi_miscale
+    mac_address: !secret scale_bt_mac
+    # 没有阻抗的包（只穿袜子、没光脚踩金属片）清成 NaN，别让 HA 拿旧阻抗配新体重
+    clear_impedance: true
+    weight:
+      name: "Xiaomi Mi Scale Weight"
+      id: xiaomi_mi_scale_weight
+      # 同一稳定值重复发布时也强制发 state_changed，
+      # 否则 76.75 → 76.75 时 HA 不发事件，bodymiscale 收不到称重。
+      # 连续两人称重出现完全相同的稳定值几乎不可能，可放心开启。
+      force_update: true
+      # xiaomi_miscale 对同一个"稳定"读数会重复 publish，所以按
+      # "距上一次 ≥ 3 秒" 才算新的一次称重，避免时间被连续刷新。
+      on_value:
+        then:
+          - lambda: |-
+              auto t = id(esp_time).now();
+              if (!t.is_valid())
+                return;
+              uint32_t ts = t.timestamp;
+              if (ts - id(last_weighing_stamp) < 3)
+                return;
+              id(last_weighing_stamp) = ts;
+              // ESPHome 的 %z 会输出 "+0000"，插冒号写成 RFC3339 "+00:00"
+              char buf[32];
+              t.strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%S%z");
+              std::string iso(buf);
+              iso.insert(iso.size() - 2, ":");
+              id(last_weighing_time).publish_state(iso);
+    impedance:
+      name: "Xiaomi Mi Scale Impedance"
+      id: xiaomi_mi_scale_impedance
+      force_update: true
+
+text_sensor:
+  # 最近一次称重时间（HA 里会显示成 timestamp）。ESP 只用 HA 时间生成。
+  - platform: template
+    name: "Last Weighing Time"
+    id: last_weighing_time
+    icon: mdi:clock-outline
+    update_interval: never
+
+binary_sensor:
+  - platform: xiaomi_mjyd02yla
+    name: "MJYD02YL-A Night Light"
+    mac_address: !secret mjyd02yla_bt_mac
+    bindkey: !secret mjyd02yla_bind_key
+    idle_time:
+      name: "MJYD02YL-A Idle Time"
+    light:
+      name: "MJYD02YL-A Light Status"
+    battery_level:
+      name: "MJYD02YL-A Battery Level"
+    illuminance:
+      name: "MJYD02YL-A Illuminance"

@@ -47,13 +47,14 @@ secrets.yaml             根目录密钥（gaming_pc_mac_addr；不入库）
 存在 secrets.yaml。两个 secrets.yaml 都不入库（.gitignore 排除 `**/secrets.yaml`），
 仓库里只有 `common/secrets.yaml.example` 模板。
 
-- 根目录 `secrets.yaml`：`gaming_pc_mac_addr` + BLE MAC（`airburg_emo_plus_bt_mac`、
-  `lywsd02_bt_mac`、`scale_bt_mac`）。根目录 YAML（如 `scale_livingroom_ble.yaml`）
+- 根目录 `secrets.yaml`：`gaming_pc_mac_addr` + BLE MAC/bindkey
+  （`airburg_emo_plus_bt_mac`、`lywsd02_bt_mac`、`scale_bt_mac`、
+  `mjyd02yla_bt_mac`、`mjyd02yla_bind_key`）。根目录 YAML（如 `ble-gateway.yaml`）
   里的 `!secret` 只能找到它。
 - `common/secrets.yaml`：`wifi_ssid`/`wifi_password`/`mqtt_broker`/
   `gaming_pc_mac_addr`。
 
-## 在用配置验证状态（2026-12-02）
+## 在用配置验证状态（2026-12-06）
 
 | 文件 | `esphome config` | 说明 |
 |---|---|---|
@@ -63,8 +64,7 @@ secrets.yaml             根目录密钥（gaming_pc_mac_addr；不入库）
 | weatherstation_livingroom_battery.yaml | 通过 | 电池天气站·客厅（BME280+PMS5003） |
 | weatherstation_zhuwo_battery.yaml | 通过 | 电池天气站·主卧（AHT20+BMP280+PMS5003） |
 | powermeter-pzem004t.yaml | 通过 | ESP8266 + Modbus RTU（PZEM-004T，在用） |
-| scale_livingroom_ble.yaml | 通过 | BLE 体重秤（根 secrets 已补 `scale_bt_mac`） |
-| weatherstation_livingroom_ble.yaml | 通过 | BLE 温湿度钟（根 secrets 已补 `lywsd02_bt_mac`） |
+| ble-gateway.yaml | 未验证 | 合并体重秤+LYWSD02+MJYD02YL-A 夜灯（按用户要求跳过校验） |
 
 ## BL0906 硬件约定
 
@@ -338,22 +338,16 @@ secrets.yaml             根目录密钥（gaming_pc_mac_addr；不入库）
   32 位用 `U_DWORD_R`（字序反转）。复位电量是 PZEM 私有帧 `01 42 a8 00`，
   `write_lambda` 返回 `false` 阻止默认 Modbus 帧。
 
-### scale_livingroom_ble.yaml
+### ble-gateway.yaml
 
-- ESP32 `denky32`，ESP-IDF，BLE 小米体重秤 V2（`xiaomi_miscale`）。
-- 体重/阻抗直接发 HA；最近测量时间由 `on_value` 用 HA 时间生成 RFC3339 文本
-  （`Last Weighing Time` template text_sensor），无 per-user template——
-  用户区分交给 HA 侧按体重区间分（旧的双用户 template number 已删）。
-- `mac_address: !secret scale_bt_mac`（根 secrets 已补）。
-
-### weatherstation_livingroom_ble.yaml
-
-- ESP32 `lolin32_lite`，BLE LYWSD02（temp/hum/battery），直接定义 `sensor:`
-  xiaomi_lywsd02，不再用 `!include_dir_list` 片段
-  （`weatherstation/living_room_ble/` 已整体退到 `retired/`）。
-- 已改走 HA 原生 API（`common/base.yaml`），MQTT/Domoticz 桥接已移除，
-  NaN 值用 lambda 过滤不上报。
-- `mac_address: !secret lywsd02_bt_mac`（根 secrets 已补）。
+- ESP32 `lolin32_lite`（沿用 LYWSD02 那块板），ESP-IDF，一个 `esp32_ble_tracker:`
+  被动扫描三台 BLE 设备：小米体重秤 V2（`xiaomi_miscale`）、LYWSD02
+  （`xiaomi_lywsd02`）、MJYD02YL-A 蓝牙夜灯（`xiaomi_mjyd02yla`）。
+- `xiaomi_ble` 全部是被动听广播、不配对；夜灯广播加密，必须给 32 位 bindkey
+  （根 secrets `mjyd02yla_bt_mac` + `mjyd02yla_bind_key`），否则解不出数据。
+- 其余是移植过来的原逻辑：LYWSD02 NaN 用 lambda 过滤不上报；体重秤
+  `clear_impedance` + `force_update` + "距上次 ≥3 秒才算新称重" 的
+  `Last Weighing Time`（HA 时间生成 RFC3339）。
 
 ## retired/ 目录约定
 
@@ -361,6 +355,8 @@ secrets.yaml             根目录密钥（gaming_pc_mac_addr；不入库）
 （`weatherstation_*.yaml` + `weatherstation/` 房间软链接目录结构）、
 `powermeter.yaml`（LT518+MQTT/Domoticz）、`gasmeter.yaml`、`pc-switch.yaml`、
 `bluetooth-gateway.yaml`、`airburg-emo-plus.yaml`、`apds9960.yaml`、
+`scale_livingroom_ble.yaml`、`weatherstation_livingroom_ble.yaml`
+（后两者已并入根目录 `ble-gateway.yaml`）、
 `custom/LT518.h`、旧 `sensors/`/`automations/` 片段。
 
 - 文件内的 `!include common/base.yaml` 等是**相对路径**，移动后无法解析；

@@ -15,8 +15,9 @@
 - **WoL 开机按钮**：`gaming-pc-wol-button-wt32.yaml` — WT32-ETH01 经 WiFi 接入
   HA，网口只发 Wake-on-LAN 魔术包，配 `custom/eth_wol` + `custom/wol_button`
   自写组件。
-- **其他在用**：`scale_livingroom_ble.yaml`（小米体重秤 V2）、
-  `weatherstation_livingroom_ble.yaml`（BLE LYWSD02）。
+- **BLE 网关**：`ble-gateway.yaml` — 单块 ESP32 只开 BLE 扫描，一并采集客厅
+  小米体重秤 V2、LYWSD02 温湿度钟和 MJYD02YL-A 蓝牙夜灯（夜灯广播加密，
+  需根 secrets 提供 MAC + bindkey）。原独立配置退到 `retired/`。
 - **已退役配置**：统一移入 `retired/`；不能直接 `esphome` 编译，仅作参考。
 - **硬件工程**：`hardware/`（嘉立创 EDA Pro 载板工程快照 + 3D 打印外壳）。
 
@@ -41,8 +42,7 @@ pipenv install
   放进引用文件所在目录能找到的那个 `secrets.yaml`。
 - 共用配置在 `common/`：`base.yaml`（WiFi+AP+captive_portal+API+OTA，
   用于常供电设备）、`base_battery.yaml`（无 captive_portal，用于电池深睡
-  设备）、`mqtt.yaml`（历史遗留的 Domoticz 桥接——Domoticz 已不再使用，
-  仅 `weatherstation_livingroom_ble.yaml` 仍引用）。
+  设备）、`mqtt.yaml`（历史遗留的 Domoticz 桥接，已无在用配置引用）。
 - 传感器片段复用及更多仓库约定见 [`AGENTS.md`](AGENTS.md)。
 
 ## License
