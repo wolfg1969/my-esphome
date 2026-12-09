@@ -12,9 +12,10 @@
   深睡采样，USB 插入时保持在线。硬件设计（载板、外壳、PCB）见
   [`docs/weatherstation-battery.md`](docs/weatherstation-battery.md) 与
   [`hardware/`](hardware/README.md)。
-- **WoL 开机按钮**：`gaming-pc-wol-button-wt32.yaml` — WT32-ETH01 经 WiFi 接入
-  HA，网口只发 Wake-on-LAN 魔术包，配 `custom/eth_wol` + `custom/wol_button`
-  自写组件。
+- **WoL 开机 + 音响红外**：`remote-controller-wt32.yaml` — 同一块 WT32-ETH01
+  （WiFi 接入 HA，网口只发 Wake-on-LAN 魔术包）既唤醒游戏 PC，又用 GPIO4 驱动
+  TSAL6200 发送 JVC UX-P5 红外按键，配 `custom/eth_wol` + `custom/wol_button`；
+  原 `gaming-pc-wol-button-wt32.yaml` 已退到 `retired/`。
 - **BLE 网关**：`ble-gateway.yaml` — 单块 ESP32 只开 BLE 扫描，一并采集客厅
   小米体重秤 V2、LYWSD02 温湿度钟和 MJYD02YL-A 蓝牙夜灯（夜灯广播加密，
   需根 secrets 提供 MAC + bindkey）。原独立配置退到 `retired/`。

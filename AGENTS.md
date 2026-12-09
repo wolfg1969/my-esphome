@@ -54,12 +54,12 @@ secrets.yaml             根目录密钥（gaming_pc_mac_addr；不入库）
 - `common/secrets.yaml`：`wifi_ssid`/`wifi_password`/`mqtt_broker`/
   `gaming_pc_mac_addr`。
 
-## 在用配置验证状态（2026-12-06）
+## 在用配置验证状态（2026-12-09）
 
 | 文件 | `esphome config` | 说明 |
 |---|---|---|
 | powermeter-belling-bl0906-community.yaml | 通过 | 六路电量表，`custom/bl0906_community` |
-| gaming-pc-wol-button-wt32.yaml | 通过 | WT32-ETH01 + `custom/eth_wol` + `custom/wol_button` |
+| remote-controller-wt32.yaml | 通过 | WT32-ETH01 + `custom/eth_wol` + `custom/wol_button` + JVC 红外（raw 重放） |
 | weatherstation_gongzuojian_battery.yaml | 通过 | 电池天气站·工作间（AHT20+BMP280） |
 | weatherstation_livingroom_battery.yaml | 通过 | 电池天气站·客厅（BME280+PMS5003） |
 | weatherstation_zhuwo_battery.yaml | 通过 | 电池天气站·主卧（AHT20+BMP280+PMS5003） |
@@ -313,7 +313,10 @@ secrets.yaml             根目录密钥（gaming_pc_mac_addr；不入库）
 - **换板/H.A. 迁移**：HA 按 MAC 建 device entry，同名不会复用旧设备——先断电删旧
   HA 条目，再让新板（USB 供电常在线）自动发现，否则同名两台并抢 mDNS。
 
-## Wake-on-LAN 按钮（gaming-pc-wol-button-wt32.yaml + custom/）
+## WT32-ETH01 遥控中枢（remote-controller-wt32.yaml + custom/）
+
+一块 WT32-ETH01 两职：WoL 唤醒游戏 PC + JVC UX-P5 音响红外遥控（2026-12-09 起；
+原 `gaming-pc-wol-button-wt32.yaml` 已退到 `retired/`）。
 
 - WT32-ETH01（LAN8720，ESP32 + 以太网 PHY）：WiFi 接入 HA，网口**只发 WoL 帧**。
 - `custom/eth_wol`：绕开 ESPHome `ethernet:` 组件（与 `wifi:` 互斥且要求配网），
@@ -326,6 +329,19 @@ secrets.yaml             根目录密钥（gaming_pc_mac_addr；不入库）
 - 显式 `framework: esp-idf`（esp_eth API 行为最可控）。
 - `custom/wol_button`（button 平台）：`target_mac_address: !secret gaming_pc_mac_addr`、
   `port: 9`；MAC 在根目录 `secrets.yaml`。不发包时网口保持静默。
+- 红外：`remote_transmitter` pin **GPIO4**、`carrier_duty_percent: 50%`；JVC UX-P5
+  按键用 `transmit_raw` 重放 RM-SUXP5R 实测时序（header 8519/4068、one 637/1495、
+  zero 637/410，1 个带头帧 + 2 个无头重复帧，帧间 ~20.4 ms）。ESPHome
+  `transmit_jvc` 标称 525/1725/525 与实测偏差 21%，不要用。
+- ⚠ **`transmit_raw` 必须显式写 `carrier_frequency: 38kHz`**：该字段默认 **0 Hz**
+  （`remote_base/__init__.py` 中 RawAction schema 的 `default="0Hz"`；频率为 0 时
+  `remote_transmitter_rmt.cpp` 直接 `rmt_apply_carrier(nullptr)`，不加载波）。
+  漏写时 LED 发的是直流脉冲，38 kHz 带通接收头不响应——实测只有贴到 10–15 cm
+  且对准才偶发成功。加 38 kHz 后 1–3 m 与原装遥控器效果相当。
+- 红外硬件（方案 B）：GPIO4 →1 kΩ→ S8050 基极，发射极 GND；5 V →33 Ω→ TSAL6200
+  阳极，阴极 → 集电极，峰值 ≈ (5−1.3−0.2)/33 ≈ 105 mA。方案 A（GPIO4→150 Ω→LED→GND，
+  ~13 mA）实测 1 cm 都偶发，已弃用。TSAL6200：940 nm、±17°、I_F 100 mA 连续 /
+  I_FM 200 mA @ t_p/T=0.5（100 µs），105 mA @ 50% 载波占空比在规格内。
 
 ## 其他 ESPHome 配置
 
@@ -357,6 +373,7 @@ secrets.yaml             根目录密钥（gaming_pc_mac_addr；不入库）
 `bluetooth-gateway.yaml`、`airburg-emo-plus.yaml`、`apds9960.yaml`、
 `scale_livingroom_ble.yaml`、`weatherstation_livingroom_ble.yaml`
 （后两者已并入根目录 `ble-gateway.yaml`）、
+`gaming-pc-wol-button-wt32.yaml`（并入 `remote-controller-wt32.yaml`）、
 `custom/LT518.h`、旧 `sensors/`/`automations/` 片段。
 
 - 文件内的 `!include common/base.yaml` 等是**相对路径**，移动后无法解析；
