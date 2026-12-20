@@ -33,7 +33,7 @@ remote_transmitter:
 
 button:
   - platform: wol_button
-    name: "turn on gaming pc"
+    name: "PC Power On"
     target_mac_address: !secret gaming_pc_mac_addr
     port: 9
 

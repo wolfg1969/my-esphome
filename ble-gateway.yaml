@@ -72,15 +72,15 @@ sensor:
               if (!t.is_valid())
                 return;
               uint32_t ts = t.timestamp;
-              if (ts - id(last_weighing_stamp) < 3)
+              if (ts - id(xiaomi_mi_scale_last_weighing_time) < 3)
                 return;
-              id(last_weighing_stamp) = ts;
+              id(xiaomi_mi_scale_last_weighing_time) = ts;
               // ESPHome 的 %z 会输出 "+0000"，插冒号写成 RFC3339 "+00:00"
               char buf[32];
               t.strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%S%z");
               std::string iso(buf);
               iso.insert(iso.size() - 2, ":");
-              id(last_weighing_time).publish_state(iso);
+              id(xiaomi_mi_scale_last_weighing_time).publish_state(iso);
     impedance:
       name: "Xiaomi Mi Scale Impedance"
       id: xiaomi_mi_scale_impedance
@@ -89,8 +89,8 @@ sensor:
 text_sensor:
   # 最近一次称重时间（HA 里会显示成 timestamp）。ESP 只用 HA 时间生成。
   - platform: template
-    name: "Last Weighing Time"
-    id: last_weighing_time
+    name: "Xiaomi Mi Scale Last Weighing Time"
+    id: xiaomi_mi_scale_last_weighing_time
     icon: mdi:clock-outline
     update_interval: never
 
