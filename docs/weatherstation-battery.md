@@ -690,6 +690,17 @@ script:
     then:
       - lambda: |-
           float v = x;
+          // USB 插入充电时 OUT+ 被 TP4056 抬到浮点电压附近，不是电芯电压，电量不可信：
+          // 每次充电只发布一次 NaN（HA 显示不可用），不要保留上一次的旧值。
+          static bool charging = false;
+          if (id(usb_power).state) {
+            if (!charging) {
+              id(battery_percent).publish_state(NAN);
+              charging = true;
+            }
+            return;
+          }
+          charging = false;
           float pct;
           if (v >= 4.15f) pct = 100.0f;
           else if (v >= 3.60f) pct = 20.0f + (v - 3.60f) / 0.55f * 80.0f;
